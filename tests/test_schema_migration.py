@@ -943,5 +943,22 @@ def test_a_server_starting_mid_migration_does_not_migrate_again():
             conn.close()
 
 
+def test_v24_adds_the_screens_text_to_the_setup_ranges():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "v23.db"
+        conn = db.connect(path)
+        conn.execute("ALTER TABLE setup_ranges DROP COLUMN items_json")
+        conn.execute("PRAGMA user_version = 23")
+        conn.commit()
+        conn.close()
+        conn = db.connect(path)
+        try:
+            cols = [r[1] for r in conn.execute(
+                "PRAGMA table_info(setup_ranges)")]
+            assert "items_json" in cols, cols
+        finally:
+            conn.close()
+
+
 if __name__ == "__main__":
     sys.exit(1 if run_module(globals()) else 0)

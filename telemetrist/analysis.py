@@ -9,6 +9,7 @@ Pure Python on purpose - no numpy dependency to install on the gaming PC.
 import itertools
 import math
 import random
+import re
 from collections.abc import Iterable
 from statistics import mean, median
 
@@ -1528,6 +1529,191 @@ def lap_summary(lap: dict, samples: list[dict],
         "corner_detection": detection,
         "corners": corners,
     }
+
+
+# Within this of the limiter, the engine is on it: the game cuts in and out
+# a few tens of rpm either side.
+LIMITER_BAND = 0.99
+# Full throttle, for the samples a gear's ratio and the limiter are read
+# from. Part throttle in top gear is the driver lifting, not the gearing.
+GEARING_GAS = 0.9
+# Top gear peaking further below the limiter than this is geared too long:
+# it never uses the revs it has, and pulls less hard than it could.
+SHORT_OF_LIMITER_RPM = 250
+# Top gear held at full throttle for less than this says nothing about its
+# length: a short-shift just before a braking zone never had time to rev.
+TOP_GEAR_MIN_S = 3.0
+
+
+def gearing(samples: list[dict], limiter_rpm: float | None) -> dict:
+    """What the gearing did on one lap.
+
+    For each gear, its speed at the limiter, from the speed per rpm the lap
+    actually ran at full throttle: the gear's overall ratio, final drive
+    and tyre included, with no ratio table needed. Then whether top gear
+    ran out of revs and for how long, or fell short of them.
+
+    limiter_rpm is the engine's limit when it is known (the highest the
+    session has seen, say); None reports the lap's own peak and leaves the
+    limiter questions unanswered rather than guessing.
+    """
+    full = [s for s in samples
+            if (s.get("gas") or 0) >= GEARING_GAS and (s.get("gear") or 0) > 0
+            and (s.get("rpm") or 0) > 2000 and (s.get("speed_kmh") or 0) > 20]
+    out = {"limiter_rpm": limiter_rpm, "peak_rpm": None, "top_gear": None,
+           "top_speed_kmh": None, "gears": [], "on_limiter_s": None,
+           "on_limiter_m": None, "rpm_short_of_limiter": None,
+           "verdict": None}
+    if not full:
+        return out
+    out["peak_rpm"] = round(max(s["rpm"] for s in full))
+    top_gear = max(s["gear"] for s in full)
+    out["top_gear"] = top_gear
+    out["top_speed_kmh"] = round(max(s["speed_kmh"] for s in samples), 1)
+
+    ref_rpm = limiter_rpm or out["peak_rpm"]
+    for gear in sorted({s["gear"] for s in full}):
+        per = sorted(s["speed_kmh"] / s["rpm"] for s in full
+                     if s["gear"] == gear)
+        out["gears"].append({
+            "gear": gear,
+            "kmh_per_1000_rpm": round(per[len(per) // 2] * 1000, 2),
+            "kmh_at_limiter": round(per[len(per) // 2] * ref_rpm, 1)})
+    if not limiter_rpm:
+        return out
+
+    # The longest unbroken stretch on the limiter in top gear.
+    best, best_s, run, run_s = None, 0.0, [], 0.0
+    total_s, total_m = 0.0, 0.0
+    for prev, s in zip(samples, samples[1:]):
+        on = (s.get("gear") == top_gear
+              and (s.get("gas") or 0) >= GEARING_GAS
+              and (s.get("rpm") or 0) >= LIMITER_BAND * limiter_rpm)
+        dt = max(0.0, (s["t_ms"] - prev["t_ms"]) / 1000)
+        if on:
+            total_s += dt
+            total_m += s["speed_kmh"] / 3.6 * dt
+            run.append(s)
+            run_s += dt
+        if run and (not on or s is samples[-1]):
+            # By time, not samples: the collector skips unchanged ticks.
+            if best is None or run_s > best_s:
+                best, best_s = run, run_s
+            run, run_s = [], 0.0
+    out["on_limiter_s"] = round(total_s, 1)
+    out["on_limiter_m"] = round(total_m)
+    if best and len(best) > 1:
+        out["from_pos"] = round(best[0]["norm_pos"], 4)
+        out["to_pos"] = round(best[-1]["norm_pos"], 4)
+
+    top_rpm = max(s["rpm"] for s in full if s["gear"] == top_gear)
+    top_s = sum(max(0.0, (s["t_ms"] - prev["t_ms"]) / 1000)
+                for prev, s in zip(samples, samples[1:])
+                if s.get("gear") == top_gear
+                and (s.get("gas") or 0) >= GEARING_GAS)
+    if total_s >= 0.5:
+        out["verdict"] = (
+            f"on the limiter in gear {top_gear} for {out['on_limiter_s']} s "
+            f"({out['on_limiter_m']} m) at {out['top_speed_kmh']} km/h: a "
+            f"longer top gear or final drive would carry more speed")
+    elif (top_s >= TOP_GEAR_MIN_S
+          and limiter_rpm - top_rpm > SHORT_OF_LIMITER_RPM):
+        out["rpm_short_of_limiter"] = round(limiter_rpm - top_rpm)
+        out["verdict"] = (
+            f"gear {top_gear} peaked at {round(top_rpm)} rpm, "
+            f"{out['rpm_short_of_limiter']} short of the limiter: it is "
+            f"longer than this lap needed, and a shorter one would pull "
+            f"harder")
+    return out
+
+
+_TEETH = re.compile(r"^\s*(\d+)\s*/\s*(\d+)\s*$")
+
+
+def ratio_from_item(text) -> float | None:
+    """The ratio a setup screen's text for one setting stands for.
+
+    Gear and final-drive settings show teeth, driving/driven: "17/19" is
+    19 turns of the input for 17 of the output, a ratio of 19/17. A plain
+    number is the ratio itself. Anything else ("Hard") is not a ratio.
+    """
+    m = _TEETH.match(str(text))
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        return b / a if a else None
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 and math.isfinite(v) else None
+
+
+def _item_at(entry, setting):
+    """(text, ratio) of one setting of a (items, min, step) entry."""
+    items, lo, step = entry
+    i = round((setting - (lo or 0)) / (step or 1))
+    if not 0 <= i < len(items):
+        return None, None
+    return items[i], ratio_from_item(items[i])
+
+
+def gear_options(gearing: dict, items: dict, values: dict) -> dict | None:
+    """Every setting of every gear and of the final drive, in km/h at the
+    limiter.
+
+    A lap measured each gear's speed per rpm on the setting it ran;
+    with the screen's ratio for every setting (`items`: {section: (texts,
+    min, step)}, the setup files' names), the speed per rpm scales by the
+    ratio, so each other setting's top speed follows without driving it.
+    The final drive is priced for top gear. Gear g is the file's
+    INTERNAL_GEAR_{g+1}. None without the screen's text for the final
+    drive or any gear driven.
+    """
+    limiter = gearing.get("limiter_rpm")
+    final = items.get("FINAL_RATIO")
+    if not limiter or not final or "FINAL_RATIO" not in values:
+        return None
+    _, rf = _item_at(final, values["FINAL_RATIO"])
+    if not rf:
+        return None
+
+    out, top = {"gears": {}, "final": []}, None
+    for g in gearing.get("gears", []):
+        name = f"INTERNAL_GEAR_{g['gear'] + 1}"
+        entry = items.get(name)
+        if not entry or name not in values:
+            continue
+        _, rg = _item_at(entry, values[name])
+        if not rg:
+            continue
+        # km/h per rpm times the overall ratio: the wheel's own constant.
+        k = g["kmh_per_1000_rpm"] / 1000 * rg * rf
+        texts, lo, step = entry
+        rows = []
+        for i, text in enumerate(texts):
+            r = ratio_from_item(text)
+            if not r:
+                continue
+            setting = (lo or 0) + i * (step or 1)
+            rows.append({"setting": setting, "shown": text,
+                         "kmh_at_limiter": round(k / (r * rf) * limiter, 1),
+                         "current": setting == values[name]})
+        out["gears"][str(g["gear"])] = rows
+        if g["gear"] == gearing.get("top_gear"):
+            top = (k, rg)
+    if top is None:
+        return out if out["gears"] else None
+    k, rg = top
+    texts, lo, step = final
+    for i, text in enumerate(texts):
+        r = ratio_from_item(text)
+        if r:
+            setting = (lo or 0) + i * (step or 1)
+            out["final"].append({
+                "setting": setting, "shown": text,
+                "top_gear_kmh_at_limiter": round(k / (rg * r) * limiter, 1),
+                "current": setting == values["FINAL_RATIO"]})
+    return out
 
 
 def _resample_by_spline(samples: list[dict], key: str,

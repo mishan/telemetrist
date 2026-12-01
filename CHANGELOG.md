@@ -7,6 +7,25 @@ and the setup files may still change between minor versions.
 
 ## [Unreleased]
 
+### Added
+
+- Every lap summary says what the gearing did: whether top gear sat on the
+  limiter, for how long and where, or how far short of it it peaked.
+  `detail="full"` adds each gear's speed at the limiter.
+- The in-game app sends the setup screen's own text for each setting, such
+  as "17/19" for a gear, so a setting written or listed reads as the screen
+  shows it. With it, `lap_summary(detail="full")` prices every gear and
+  final-drive setting in km/h at the limiter, from the gearing one lap
+  measured.
+
+### Fixed
+
+- Cars that number their gears from first gear had every gear filed one
+  off from their setup files: a loaded setup matched none of its files,
+  `write_setup` refused top gear, and first gear was limited to second
+  gear's range. Gears already stored are renumbered when the server
+  updates.
+
 ## [0.3.0] - 2026-11-17
 
 assetto-mcp is now Telemetrist, and it reads Automobilista 2 as well as

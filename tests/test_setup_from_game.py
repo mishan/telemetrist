@@ -676,5 +676,58 @@ def test_sixth_gear_can_be_written_on_a_car_that_numbers_gears_from_one():
             conn.close()
 
 
+def test_the_screens_text_for_each_setting_is_kept_and_shown():
+    """ac.getSetupSpinners() carries `items`, the text the setup screen
+    shows for each setting -- "17/19" for a gear. Kept, under the files'
+    names, it answers "what does the screen say" without the driver."""
+    sixth = ["30/30", "29/30", "28/31", "28/32", "27/32", "27/33", "27/34",
+             "21/26", "20/25", "19/24", "19/23", "18/22", "18/21", "17/19"]
+    spinners = [dict(s, items=sixth) if s["name"] == "INTERNAL_GEAR_6"
+                else s for s in VOLVO_SPINNERS]
+    with temp_db() as path, tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        conn = db.connect(path)
+        sid = make_session(conn, car=VOLVO)
+        b = _bridge(path, sid)
+        try:
+            code, body = post(b.port, "/setup",
+                              {"car": VOLVO, "spinners": spinners})
+            assert code == 200 and body["ok"], body
+            conv = db.setup_display(conn, VOLVO)["INTERNAL_GEAR_7"]
+            assert conv["items"] == sixth, conv
+            out = setups.write_setup(
+                root, root / "ranges", VOLVO, "rt_daytona", "claude_test",
+                {"INTERNAL_GEAR_7": 13},
+                game_ranges=db.setup_ranges(conn, VOLVO),
+                display=db.setup_display(conn, VOLVO))
+            shown = out["displays_as"]["INTERNAL_GEAR_7"]
+            assert shown["shown"] == "17/19", shown
+            assert shown["source"] == "game_items", shown
+            listing = setups.describe_display(conv)
+            assert listing["source"] == "game_items", listing
+        finally:
+            b.stop()
+            conn.close()
+
+
+def test_a_spinners_items_are_bounded():
+    """The list comes from a car mod: capped, and each entry trimmed."""
+    long = [f"{i}/{i + 1}" + "x" * 100 for i in range(500)]
+    spinners = [dict(VOLVO_SPINNERS[0], items=long)]
+    with temp_db() as path:
+        conn = db.connect(path)
+        sid = make_session(conn, car=VOLVO)
+        b = _bridge(path, sid)
+        try:
+            code, body = post(b.port, "/setup",
+                              {"car": VOLVO, "spinners": spinners})
+            assert code == 200, body
+            items = db.setup_display(conn, VOLVO)["INTERNAL_GEAR_2"]["items"]
+            assert len(items) <= 128 and all(len(i) <= 32 for i in items)
+        finally:
+            b.stop()
+            conn.close()
+
+
 if __name__ == "__main__":
     sys.exit(1 if run_module(globals()) else 0)
