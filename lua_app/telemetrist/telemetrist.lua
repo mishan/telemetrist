@@ -760,6 +760,16 @@ local function postRivals()
     end)
 end
 
+-- A spinner's `items` as a plain list of strings, or nil. Only list-type
+-- entries carry one (gears, final drive, compound); the server bounds it.
+local function itemTexts(items)
+  if type(items) ~= 'table' then return nil end
+  local out = {}
+  for i = 1, math.min(#items, 128) do out[i] = tostring(items[i]) end
+  if #out == 0 then return nil end
+  return out
+end
+
 -- What the game says about the setup menu.
 --
 -- ac.getSetupSpinners() reports every adjustable entry keyed by the same
@@ -786,6 +796,10 @@ local function readSetupSpinners()
         showClicksMode = num(s.showClicksMode, nil),
         units = s.units and tostring(s.units) or '',
         readOnly = s.readOnly and true or false,
+        -- The screen's text for each setting ("17/19" for a gear), so the
+        -- server can say what a setting reads as, and price every gear
+        -- ratio, without the driver reading the screen.
+        items = itemTexts(s.items),
       }
     end
   end

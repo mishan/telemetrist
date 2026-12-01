@@ -9,6 +9,7 @@ Pure Python on purpose - no numpy dependency to install on the gaming PC.
 import itertools
 import math
 import random
+import re
 from collections.abc import Iterable
 from statistics import mean, median
 
@@ -1620,6 +1621,94 @@ def gearing(samples: list[dict], limiter_rpm: float | None) -> dict:
             f"{out['rpm_short_of_limiter']} short of the limiter: it is "
             f"longer than this lap needed, and a shorter one would pull "
             f"harder")
+    return out
+
+
+_TEETH = re.compile(r"^\s*(\d+)\s*/\s*(\d+)\s*$")
+
+
+def ratio_from_item(text) -> float | None:
+    """The ratio a setup screen's text for one setting stands for.
+
+    Gear and final-drive settings show teeth, driving/driven: "17/19" is
+    19 turns of the input for 17 of the output, a ratio of 19/17. A plain
+    number is the ratio itself. Anything else ("Hard") is not a ratio.
+    """
+    m = _TEETH.match(str(text))
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        return b / a if a else None
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
+def _item_at(entry, setting):
+    """(text, ratio) of one setting of a (items, min, step) entry."""
+    items, lo, step = entry
+    i = round((setting - (lo or 0)) / (step or 1))
+    if not 0 <= i < len(items):
+        return None, None
+    return items[i], ratio_from_item(items[i])
+
+
+def gear_options(gearing: dict, items: dict, values: dict) -> dict | None:
+    """Every setting of every gear and of the final drive, in km/h at the
+    limiter.
+
+    A lap measured each gear's speed per rpm on the setting it ran;
+    with the screen's ratio for every setting (`items`: {section: (texts,
+    min, step)}, the setup files' names), the speed per rpm scales by the
+    ratio, so each other setting's top speed follows without driving it.
+    The final drive is priced for top gear. Gear g is the file's
+    INTERNAL_GEAR_{g+1}. None without the screen's text for the final
+    drive or any gear driven.
+    """
+    limiter = gearing.get("limiter_rpm")
+    final = items.get("FINAL_RATIO")
+    if not limiter or not final or "FINAL_RATIO" not in values:
+        return None
+    _, rf = _item_at(final, values["FINAL_RATIO"])
+    if not rf:
+        return None
+
+    out, top = {"gears": {}, "final": []}, None
+    for g in gearing.get("gears", []):
+        name = f"INTERNAL_GEAR_{g['gear'] + 1}"
+        entry = items.get(name)
+        if not entry or name not in values:
+            continue
+        _, rg = _item_at(entry, values[name])
+        if not rg:
+            continue
+        # km/h per rpm times the overall ratio: the wheel's own constant.
+        k = g["kmh_per_1000_rpm"] / 1000 * rg * rf
+        texts, lo, step = entry
+        rows = []
+        for i, text in enumerate(texts):
+            r = ratio_from_item(text)
+            if not r:
+                continue
+            setting = (lo or 0) + i * (step or 1)
+            rows.append({"setting": setting, "shown": text,
+                         "kmh_at_limiter": round(k / (r * rf) * limiter, 1),
+                         "current": setting == values[name]})
+        out["gears"][str(g["gear"])] = rows
+        top = (k, rg)
+    if top is None:
+        return None
+    k, rg = top
+    texts, lo, step = final
+    for i, text in enumerate(texts):
+        r = ratio_from_item(text)
+        if r:
+            setting = (lo or 0) + i * (step or 1)
+            out["final"].append({
+                "setting": setting, "shown": text,
+                "top_gear_kmh_at_limiter": round(k / (rg * r) * limiter, 1),
+                "current": setting == values["FINAL_RATIO"]})
     return out
 
 

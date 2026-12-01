@@ -563,6 +563,12 @@ def describe_display(conv: dict | None) -> dict:
     if conv.get("units"):
         out["units"] = conv["units"]
 
+    if conv.get("items"):
+        items = conv["items"]
+        out.update(source="game_items", settings=len(items),
+                   first=items[0], last=items[-1],
+                   formula="screen = the game's text for the setting")
+        return out
     mapping = conv.get("mapping")
     if mapping:
         partial = mapping["points"] < 2 or "why_partial" in mapping
@@ -624,6 +630,7 @@ def _displays_as(stored: float, conv: dict | None) -> dict | None:
       disagreement / extrapolated  when the readings warrant it
 
     `source` is the load-bearing field:
+      game_items       the game's own text for the setting ("17/19")
       observed         a line fitted from two readings off the actual screen
       observed_offset  the zero came from a reading, the scale from the game
       game             the game's display_multiplier, applied as documented
@@ -649,6 +656,15 @@ def _displays_as(stored: float, conv: dict | None) -> dict | None:
         if note:
             kw["note"] = note
         return kw
+
+    # The game's own text for each setting beats any fit: it is what the
+    # screen prints, for gears and final drives a "17/19" no line can give.
+    items = conv.get("items")
+    if items:
+        i = round((stored - (conv.get("items_min") or 0))
+                  / (conv.get("items_step") or 1))
+        if 0 <= i < len(items):
+            return out(shown=items[i], source="game_items", stored=stored)
 
     if mapping:
         shown = apply_display(stored, mapping)

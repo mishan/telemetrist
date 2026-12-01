@@ -147,5 +147,47 @@ def test_the_session_knows_the_limiter_from_any_gear_revved_out():
             conn.close()
 
 
+# The Volvo's setup screen, as the driver read it: each setting's text is
+# teeth, driving/driven, so 17/19 is a ratio of 19/17. Only the settings the
+# driver read are real; the rest of each list is filler of the same form.
+SIXTH = ["30/30", "29/30", "28/31", "28/32", "27/32", "27/33", "27/34",
+         "21/26", "20/25", "19/24", "19/23", "18/22", "18/21", "17/19"]
+FINAL = ["13/53", "13/52", "13/51", "13/50", "13/49", "13/48", "13/47",
+         "13/46", "13/45", "13/45", "13/44", "13/43"]
+
+
+def test_a_setting_is_read_as_the_ratio_the_screen_shows():
+    assert abs(analysis.ratio_from_item("17/19") - 19 / 17) < 1e-9
+    assert abs(analysis.ratio_from_item("13/43") - 43 / 13) < 1e-9
+    assert analysis.ratio_from_item("3.385") == 3.385
+    assert analysis.ratio_from_item("Hard") is None
+
+
+def test_every_sixth_gear_setting_is_priced_in_kmh_at_the_limiter():
+    """Measured on 6th setting 13 with the 13/43 final: 280.4 km/h at the
+    limiter. Setting 7 (21/26) was driven too, on lap 845 of the night, and
+    topped out on the limiter at 252.9-253.1. The prediction has to land
+    there from the setting-13 lap alone."""
+    gearing = {"limiter_rpm": LIMIT, "gears": [
+        {"gear": 6, "kmh_per_1000_rpm": 280.4 / LIMIT * 1000}]}
+    items = {"INTERNAL_GEAR_7": (SIXTH, 0, 1), "FINAL_RATIO": (FINAL, 0, 1)}
+    values = {"INTERNAL_GEAR_7": 13, "FINAL_RATIO": 11}
+    opts = analysis.gear_options(gearing, items, values)
+    sixth = {o["setting"]: o for o in opts["gears"]["6"]}
+    assert sixth[13]["current"] and sixth[13]["shown"] == "17/19", sixth[13]
+    assert abs(sixth[13]["kmh_at_limiter"] - 280.4) < 0.2, sixth[13]
+    assert abs(sixth[7]["kmh_at_limiter"] - 253.0) < 0.5, sixth[7]
+    # And the final drive, priced for top gear: 13/44 shortens it 2.3%.
+    final = {o["setting"]: o for o in opts["final"]}
+    assert final[11]["current"]
+    assert abs(final[10]["top_gear_kmh_at_limiter"] - 280.4 * 43 / 44) < 0.3
+
+
+def test_without_the_screens_text_there_are_no_options():
+    gearing = {"limiter_rpm": LIMIT, "gears": [
+        {"gear": 6, "kmh_per_1000_rpm": 33.0}]}
+    assert analysis.gear_options(gearing, {}, {"INTERNAL_GEAR_7": 13}) is None
+
+
 if __name__ == "__main__":
     sys.exit(1 if run_module(globals()) else 0)

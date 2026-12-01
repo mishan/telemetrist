@@ -1493,6 +1493,8 @@ def setup_ranges(car: str | None = None) -> str:
         })
     for row in rows:
         row.setdefault("from_game", True)
+        # Storage, not a reading: `display` says what the screen shows.
+        row.pop("items_json", None)
     unknown = sorted(r["name"] for r in rows
                      if (r.get("display") or {}).get("source") == "unknown")
     out = {"car": car, "count": len(rows), "ranges": rows}
@@ -1982,6 +1984,10 @@ def lap_summary(lap_id: int,
             db.contacts_inferred(_conn, lap, samples))
         out["gearing"] = analysis.gearing(
             samples, db.session_limiter_rpm(_conn, lap["session_id"]))
+        if detail == "full":
+            opts = _gear_options(lap, out["gearing"])
+            if opts:
+                out["gearing"]["options"] = opts
 
     # A pointer, not a replacement: the full suspension report is bigger
     # than the rest of this lap together.
@@ -2004,6 +2010,20 @@ def lap_summary(lap_id: int,
             out["gearing"] = {k: v for k, v in out["gearing"].items()
                               if k in _SUMMARY_GEARING and v is not None}
     return _j(out)
+
+
+def _gear_options(lap: dict, gearing: dict) -> dict | None:
+    """Each gear and final-drive setting priced in km/h at the limiter, from
+    the setup this lap measured and the screen's text for every setting."""
+    fp = lap.get("setup_fp")
+    values = db.setup_fingerprint_values(_conn, [fp]).get(fp) if fp else None
+    if not values:
+        return None
+    display = db.setup_display(_conn, lap["car"])
+    items = {name: (conv["items"], conv.get("items_min"),
+                    conv.get("items_step"))
+             for name, conv in display.items() if conv.get("items")}
+    return analysis.gear_options(gearing, items, values)
 
 
 # What a lap read needs of the gearing: whether top gear ran out of revs,

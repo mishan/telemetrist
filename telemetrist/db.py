@@ -20,7 +20,7 @@ from . import analysis
 from .sims import calibration
 
 # Bump when the schema changes and add a matching step in _migrate().
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 # How many wheels have to be off the valid surface before a lap counts as
 # having exceeded track limits. Four is the count AC itself treats as
@@ -306,6 +306,7 @@ CREATE TABLE IF NOT EXISTS setup_ranges (
     units TEXT NOT NULL DEFAULT '',
     read_only INTEGER NOT NULL DEFAULT 0,
     updated_at REAL NOT NULL,
+    items_json TEXT,                -- the screen's text per setting, or NULL
     PRIMARY KEY (car, name)
 );
 
@@ -770,6 +771,13 @@ def _migrate(conn) -> list[str]:
         if cars or fps:
             log.append(f"gears renumbered as the setup files number them for "
                        f"{cars} car(s); {fps} measured setup(s) re-keyed")
+
+    if version < 24:
+        # v24: setup_ranges.items_json, the setup screen's text for each
+        # setting. Nothing to backfill: the app never sent it before.
+        if _add_column(conn, "setup_ranges", "items_json", "TEXT"):
+            log.append("setup_ranges.items_json added; the screen's text "
+                       "arrives with the next setup report")
 
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
@@ -1377,15 +1385,16 @@ def store_setup_snapshot(conn, session_id: int, car: str,
             conn.execute(
                 "INSERT INTO setup_ranges (car, name, label, min_value,"
                 " max_value, step, display_multiplier, show_clicks_mode,"
-                " units, read_only, updated_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+                " units, read_only, updated_at, items_json)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(car, name) DO UPDATE SET"
                 " label=excluded.label, min_value=excluded.min_value,"
                 " max_value=excluded.max_value, step=excluded.step,"
                 " display_multiplier=excluded.display_multiplier,"
                 " show_clicks_mode=excluded.show_clicks_mode,"
                 " units=excluded.units, read_only=excluded.read_only,"
-                " updated_at=excluded.updated_at",
+                " updated_at=excluded.updated_at,"
+                " items_json=excluded.items_json",
                 (car, name, s.get("label", "") or "", float(lo), float(hi),
                  # Not `or 1`: a step of 0 is how a continuous entry
                  # reports itself, and 1 would snap every written value
@@ -1393,7 +1402,7 @@ def store_setup_snapshot(conn, session_id: int, car: str,
                  float(1 if s.get("step") is None else s["step"]),
                  s.get("display_multiplier"), s.get("show_clicks_mode"),
                  s.get("units", "") or "", int(bool(s.get("read_only"))),
-                 now))
+                 now, json.dumps(s["items"]) if s.get("items") else None))
             ranges += 1
         if s.get("value") is not None:
             conn.execute(
@@ -1682,7 +1691,8 @@ def setup_display(conn, car: str) -> dict:
     """
     from .setups import fit_display
     rows = conn.execute(
-        "SELECT name, units, display_multiplier, show_clicks_mode"
+        "SELECT name, units, display_multiplier, show_clicks_mode,"
+        " items_json, min_value, step"
         " FROM setup_ranges WHERE car = ?", (car,)).fetchall()
     observed = display_observations(conn, car)
     notes = display_notes(conn, car)
@@ -1703,6 +1713,10 @@ def setup_display(conn, car: str) -> dict:
                               display_multiplier=r["display_multiplier"],
                               show_clicks_mode=r["show_clicks_mode"],
                               from_game=True)
+        if r["items_json"]:
+            out[r["name"]].update(items=json.loads(r["items_json"]),
+                                  items_min=r["min_value"],
+                                  items_step=r["step"])
     for name, pairs in observed.items():
         fitted = fit_display(pairs, out[name].get("display_multiplier"))
         if fitted:

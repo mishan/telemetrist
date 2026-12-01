@@ -100,6 +100,17 @@ MAX_RIVAL_BATCH = 2000
 # A car's setup menu has tens of entries, not hundreds. Generous ceiling
 # that still bounds what one request can write.
 MAX_SETUP_SPINNERS = 300
+# A spinner's list of screen texts: settings per entry, characters each.
+MAX_SPINNER_ITEMS = 128
+MAX_SPINNER_ITEM_CHARS = 32
+
+
+def _items(raw) -> list[str] | None:
+    """A spinner's `items`, bounded, or None when it sent none."""
+    if not isinstance(raw, list) or not raw:
+        return None
+    return [str(i)[:MAX_SPINNER_ITEM_CHARS]
+            for i in raw[:MAX_SPINNER_ITEMS]]
 
 # Widest plausible magnitude for a setup value. ARB rates reach ~200,000
 # N/m, so this is loose by design; its job is only to reject values SQLite
@@ -847,6 +858,9 @@ class Bridge:
                                 s.get("showClicksMode"), 0, 16),
                             "units": str(s.get("units", ""))[:16],
                             "read_only": bool(s.get("readOnly")),
+                            # The screen's text for each setting ("17/19"),
+                            # from a car mod: bounded like the rest.
+                            "items": _items(s.get("items")),
                         })
 
                     conn = db.connect(bridge._db_path)
