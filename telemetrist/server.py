@@ -1959,7 +1959,8 @@ def lap_summary(lap_id: int,
     spike over 3 g, verdict "contact" (car within 10 m), "wall", "snap"
     (rotation, not impact), "kerb" or "no_opponent_data" (`if_alone`);
     [] = no spike, null = no data. Read it before calling a spin a
-    driving error."""
+    driving error. `gearing.verdict`: top gear on or short of the
+    limiter."""
     lap = db.get_lap(_conn, lap_id)
     if not lap:
         return _j({"error": f"no lap with id {lap_id}"})
@@ -1979,6 +1980,8 @@ def lap_summary(lap_id: int,
     if "error" not in out:
         out["contacts_inferred"] = analysis.compact_contacts(
             db.contacts_inferred(_conn, lap, samples))
+        out["gearing"] = analysis.gearing(
+            samples, db.session_limiter_rpm(_conn, lap["session_id"]))
 
     # A pointer, not a replacement: the full suspension report is bigger
     # than the rest of this lap together.
@@ -1997,7 +2000,17 @@ def lap_summary(lap_id: int,
             out.pop(key, None)
         out["corners"] = [{k: c[k] for k in _SUMMARY_CORNER if k in c}
                           for c in out["corners"]]
+        if out.get("gearing"):
+            out["gearing"] = {k: v for k, v in out["gearing"].items()
+                              if k in _SUMMARY_GEARING and v is not None}
     return _j(out)
+
+
+# What a lap read needs of the gearing: whether top gear ran out of revs,
+# where, or how far short it fell. The per-gear table is detail="full".
+_SUMMARY_GEARING = ("top_speed_kmh", "top_gear", "on_limiter_s",
+                    "on_limiter_m", "where", "rpm_short_of_limiter",
+                    "verdict")
 
 
 def _lap_card(lap_id: int) -> dict:

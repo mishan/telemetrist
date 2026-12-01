@@ -1530,6 +1530,99 @@ def lap_summary(lap: dict, samples: list[dict],
     }
 
 
+# Within this of the limiter, the engine is on it: the game cuts in and out
+# a few tens of rpm either side.
+LIMITER_BAND = 0.99
+# Full throttle, for the samples a gear's ratio and the limiter are read
+# from. Part throttle in top gear is the driver lifting, not the gearing.
+GEARING_GAS = 0.9
+# Top gear peaking further below the limiter than this is geared too long:
+# it never uses the revs it has, and pulls less hard than it could.
+SHORT_OF_LIMITER_RPM = 250
+# Top gear held at full throttle for less than this says nothing about its
+# length: a short-shift just before a braking zone never had time to rev.
+TOP_GEAR_MIN_S = 3.0
+
+
+def gearing(samples: list[dict], limiter_rpm: float | None) -> dict:
+    """What the gearing did on one lap.
+
+    For each gear, its speed at the limiter, from the speed per rpm the lap
+    actually ran at full throttle: the gear's overall ratio, final drive
+    and tyre included, with no ratio table needed. Then whether top gear
+    ran out of revs and for how long, or fell short of them.
+
+    limiter_rpm is the engine's limit when it is known (the highest the
+    session has seen, say); None reports the lap's own peak and leaves the
+    limiter questions unanswered rather than guessing.
+    """
+    full = [s for s in samples
+            if (s.get("gas") or 0) >= GEARING_GAS and (s.get("gear") or 0) > 0
+            and (s.get("rpm") or 0) > 2000 and (s.get("speed_kmh") or 0) > 20]
+    out = {"limiter_rpm": limiter_rpm, "peak_rpm": None, "top_gear": None,
+           "top_speed_kmh": None, "gears": [], "on_limiter_s": None,
+           "on_limiter_m": None, "rpm_short_of_limiter": None,
+           "verdict": None}
+    if not full:
+        return out
+    out["peak_rpm"] = round(max(s["rpm"] for s in full))
+    top_gear = max(s["gear"] for s in full)
+    out["top_gear"] = top_gear
+    out["top_speed_kmh"] = round(max(s["speed_kmh"] for s in samples), 1)
+
+    ref_rpm = limiter_rpm or out["peak_rpm"]
+    for gear in sorted({s["gear"] for s in full}):
+        per = sorted(s["speed_kmh"] / s["rpm"] for s in full
+                     if s["gear"] == gear)
+        out["gears"].append({
+            "gear": gear,
+            "kmh_per_1000_rpm": round(per[len(per) // 2] * 1000, 2),
+            "kmh_at_limiter": round(per[len(per) // 2] * ref_rpm, 1)})
+    if not limiter_rpm:
+        return out
+
+    # The longest unbroken stretch on the limiter in top gear.
+    best, run, total_s, total_m = None, [], 0.0, 0.0
+    for prev, s in zip(samples, samples[1:]):
+        on = (s.get("gear") == top_gear
+              and (s.get("gas") or 0) >= GEARING_GAS
+              and (s.get("rpm") or 0) >= LIMITER_BAND * limiter_rpm)
+        dt = max(0.0, (s["t_ms"] - prev["t_ms"]) / 1000)
+        if on:
+            total_s += dt
+            total_m += s["speed_kmh"] / 3.6 * dt
+            run.append(s)
+        if run and (not on or s is samples[-1]):
+            if best is None or len(run) > len(best):
+                best = run
+            run = []
+    out["on_limiter_s"] = round(total_s, 1)
+    out["on_limiter_m"] = round(total_m)
+    if best and len(best) > 1:
+        out["from_pos"] = round(best[0]["norm_pos"], 4)
+        out["to_pos"] = round(best[-1]["norm_pos"], 4)
+
+    top_rpm = max(s["rpm"] for s in full if s["gear"] == top_gear)
+    top_s = sum(max(0.0, (s["t_ms"] - prev["t_ms"]) / 1000)
+                for prev, s in zip(samples, samples[1:])
+                if s.get("gear") == top_gear
+                and (s.get("gas") or 0) >= GEARING_GAS)
+    if total_s >= 0.5:
+        out["verdict"] = (
+            f"on the limiter in gear {top_gear} for {out['on_limiter_s']} s "
+            f"({out['on_limiter_m']} m) at {out['top_speed_kmh']} km/h: a "
+            f"longer top gear or final drive would carry more speed")
+    elif (top_s >= TOP_GEAR_MIN_S
+          and limiter_rpm - top_rpm > SHORT_OF_LIMITER_RPM):
+        out["rpm_short_of_limiter"] = round(limiter_rpm - top_rpm)
+        out["verdict"] = (
+            f"gear {top_gear} peaked at {round(top_rpm)} rpm, "
+            f"{out['rpm_short_of_limiter']} short of the limiter: it is "
+            f"longer than this lap needed, and a shorter one would pull "
+            f"harder")
+    return out
+
+
 def _resample_by_spline(samples: list[dict], key: str,
                         pos_key: str, buckets: int) -> list[float | None]:
     """Average `key` into fixed track-position buckets.

@@ -1718,6 +1718,20 @@ def setup_range_details(conn, car: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def session_limiter_rpm(conn, session_id: int) -> float | None:
+    """The engine's limit as the session has found it: the highest rpm at
+    full throttle in any gear.
+
+    Any gear, not top gear: a top gear geared too long never reaches the
+    limiter, but the gears below it are revved out to it at every shift.
+    None before any full-throttle sample.
+    """
+    r = conn.execute(
+        "SELECT MAX(s.rpm) FROM samples s JOIN laps l ON s.lap_id = l.id"
+        " WHERE l.session_id = ? AND s.gas >= 0.9", (session_id,)).fetchone()
+    return float(r[0]) if r and r[0] else None
+
+
 def setup_values(conn, session_id: int) -> dict:
     rows = conn.execute(
         "SELECT name, value FROM setup_values WHERE session_id = ?",
