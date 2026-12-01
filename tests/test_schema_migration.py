@@ -826,5 +826,78 @@ def test_v21_gives_every_earlier_session_to_assetto_corsa():
             conn.close()
 
 
+def test_v23_renumbers_gears_a_car_reported_from_one():
+    """Gears the game numbered from one were stored one gear off from the
+    setup files. After the upgrade every stored name is the file's, and
+    the setup measured before it is the same setup the app reports after:
+    the next snapshot is not a garage stop."""
+    car = "pm3dm_volvo_s40_btcc"
+    old = {"INTERNAL_GEAR_1": 0, "INTERNAL_GEAR_6": 6, "FINAL_RATIO": 10}
+    new = {"INTERNAL_GEAR_2": 0, "INTERNAL_GEAR_7": 6, "FINAL_RATIO": 10}
+    other = {"INTERNAL_GEAR_2": 1, "INTERNAL_GEAR_3": 2}  # already file-named
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "v22.db"
+        conn = db.connect(path)
+        sid = make_session(conn, car=car)
+        sid2 = make_session(conn, car="other_car")
+        now = time.time()
+        for name, hi in (("INTERNAL_GEAR_1", 6), ("INTERNAL_GEAR_6", 13)):
+            conn.execute(
+                "INSERT INTO setup_ranges (car, name, label, min_value,"
+                " max_value, step, updated_at) VALUES (?,?,?,?,?,?,?)",
+                (car, name, name, 0, hi, 1, now))
+        for name, v in old.items():
+            conn.execute("INSERT INTO setup_values (session_id, name, value,"
+                         " updated_at) VALUES (?,?,?,?)", (sid, name, v, now))
+        for name, v in other.items():
+            conn.execute("INSERT INTO setup_values (session_id, name, value,"
+                         " updated_at) VALUES (?,?,?,?)", (sid2, name, v, now))
+        conn.execute("INSERT INTO display_notes (car, name, note, noted_at)"
+                     " VALUES (?,?,?,?)", (car, "INTERNAL_GEAR_6", "6th", now))
+        old_fp = db.record_measured_setup(conn, sid, car, old, now)
+        other_fp = db.record_measured_setup(conn, sid2, "other_car", other,
+                                            now)
+        conn.execute("UPDATE sessions SET setup_fp = ? WHERE id = ?",
+                     (old_fp, sid))
+        lap = db.store_lap(conn, sid, 1, 90000, True, [])
+        conn.execute("UPDATE laps SET setup_fp = ? WHERE id = ?",
+                     (old_fp, lap))
+        conn.execute("PRAGMA user_version = 22")
+        conn.commit()
+        conn.close()
+        conn = db.connect(path)
+        try:
+            ranges = db.setup_ranges(conn, car)
+            assert sorted(ranges) == ["INTERNAL_GEAR_2", "INTERNAL_GEAR_7"], \
+                sorted(ranges)
+            assert ranges["INTERNAL_GEAR_2"] == (0, 6, 1), ranges
+            assert db.setup_values(conn, sid) == new
+            assert db.setup_values(conn, sid2) == other  # untouched
+            notes = [r["name"] for r in conn.execute(
+                "SELECT name FROM display_notes WHERE car = ?", (car,))]
+            assert notes == ["INTERNAL_GEAR_7"], notes
+
+            new_fp = db.setup_fingerprint(car, new)
+            assert db.measured_setup_at(conn, sid) == new_fp
+            assert db.get_lap(conn, lap)["setup_fp"] == new_fp
+            assert db.get_session(conn, sid)["setup_fp"] == new_fp
+            assert db.setup_fingerprint_values(conn, [new_fp]) == {
+                new_fp: new}
+            assert db.measured_setup_at(conn, sid2) == other_fp
+            # The app's next report, filed under the files' names, is the
+            # setup already on record.
+            rows = conn.execute("SELECT COUNT(*) FROM setup_history"
+                                " WHERE session_id = ?", (sid,)).fetchone()[0]
+            db.store_setup_snapshot(conn, sid, car, [
+                {"name": "INTERNAL_GEAR_1", "value": 0},
+                {"name": "INTERNAL_GEAR_6", "value": 6},
+                {"name": "FINAL_RATIO", "value": 10}])
+            assert conn.execute("SELECT COUNT(*) FROM setup_history"
+                                " WHERE session_id = ?",
+                                (sid,)).fetchone()[0] == rows
+        finally:
+            conn.close()
+
+
 if __name__ == "__main__":
     sys.exit(1 if run_module(globals()) else 0)

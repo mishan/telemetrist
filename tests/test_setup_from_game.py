@@ -560,5 +560,121 @@ def test_track_dir_names_only_a_folder_that_was_really_there():
               "match", got["match"])
 
 
+# The Volvo S40 BTCC as the game reports it: gears numbered from one, first
+# gear to sixth. Its setup files number the same gears from two, because a
+# file counts reverse as 0 and neutral as 1. The values are the
+# league-race setup's, which the car was really on.
+VOLVO = "pm3dm_volvo_s40_btcc"
+VOLVO_GEARS = [
+    {"name": f"INTERNAL_GEAR_{n}", "label": f"{label} Gear", "min": 0,
+     "max": hi, "step": 1, "value": value}
+    for n, label, hi, value in ((1, "First", 6, 0), (2, "Second", 8, 3),
+                                (3, "Third", 9, 3), (4, "Fourth", 13, 5),
+                                (5, "Fifth", 13, 5), (6, "Sixth", 13, 6))]
+VOLVO_SPINNERS = VOLVO_GEARS + [
+    {"name": "FINAL_RATIO", "label": "Final Gear Ratio", "min": 0, "max": 11,
+     "step": 1, "value": 10},
+    {"name": "PRESSURE_LF", "label": "Pressure LF", "min": 15, "max": 35,
+     "step": 1, "value": 22}]
+# The same setup, as the file holds it.
+VOLVO_FILE = {"INTERNAL_GEAR_2": 0, "INTERNAL_GEAR_3": 3,
+              "INTERNAL_GEAR_4": 3, "INTERNAL_GEAR_5": 5,
+              "INTERNAL_GEAR_6": 5, "INTERNAL_GEAR_7": 6,
+              "FINAL_RATIO": 10, "PRESSURE_LF": 22}
+
+
+def test_gears_numbered_from_one_are_filed_under_the_setup_files_names():
+    """First gear is INTERNAL_GEAR_2 in a file. Filed as the game numbers
+    it, every gear's range and value sits one gear off: the range clamps
+    the wrong gear and the value is compared with the wrong one."""
+    with temp_db() as path:
+        conn = db.connect(path)
+        sid = make_session(conn, car=VOLVO)
+        b = _bridge(path, sid)
+        try:
+            code, body = post(b.port, "/setup",
+                              {"car": VOLVO, "spinners": VOLVO_SPINNERS})
+            assert code == 200 and body["ok"], body
+            ranges = db.setup_ranges(conn, VOLVO)
+            assert "INTERNAL_GEAR_1" not in ranges, sorted(ranges)
+            assert ranges["INTERNAL_GEAR_2"] == (0, 6, 1), ranges
+            assert ranges["INTERNAL_GEAR_7"] == (0, 13, 1), ranges
+            labels = {r["name"]: r["label"]
+                      for r in db.setup_range_details(conn, VOLVO)}
+            assert labels["INTERNAL_GEAR_2"] == "First Gear", labels
+            assert labels["INTERNAL_GEAR_7"] == "Sixth Gear", labels
+            values = db.setup_values(conn, sid)
+            assert {k: v for k, v in values.items()
+                    if k.startswith("INTERNAL_GEAR")} == {
+                k: v for k, v in VOLVO_FILE.items()
+                if k.startswith("INTERNAL_GEAR")}, values
+        finally:
+            b.stop()
+            conn.close()
+
+
+def test_a_car_numbered_like_its_files_keeps_its_names():
+    """Only a list holding INTERNAL_GEAR_1 is numbered from one: no file
+    has that section, since 1 is neutral."""
+    as_files = [dict(s, name=f"INTERNAL_GEAR_{int(s['name'][-1]) + 1}")
+                for s in VOLVO_GEARS]
+    with temp_db() as path:
+        conn = db.connect(path)
+        sid = make_session(conn, car=VOLVO)
+        b = _bridge(path, sid)
+        try:
+            post(b.port, "/setup", {"car": VOLVO, "spinners": as_files})
+            ranges = db.setup_ranges(conn, VOLVO)
+            assert sorted(ranges) == [f"INTERNAL_GEAR_{n}"
+                                      for n in range(2, 8)], sorted(ranges)
+            assert ranges["INTERNAL_GEAR_2"] == (0, 6, 1), ranges
+        finally:
+            b.stop()
+            conn.close()
+
+
+def test_a_setup_is_identified_on_a_car_that_numbers_gears_from_one():
+    """The Volvo at Daytona: on league-race exactly, and reported as
+    matching nothing, because three gears 'differed' from every file."""
+    with temp_db() as path, tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        _write_setup_file(root, VOLVO, "rt_daytona", "From league-race",
+                          VOLVO_FILE)
+        conn = db.connect(path)
+        sid = make_session(conn, car=VOLVO)
+        b = _bridge(path, sid)
+        try:
+            post(b.port, "/setup", {"car": VOLVO, "spinners": VOLVO_SPINNERS})
+            got = setups.identify_setup(root, VOLVO, "rt_daytona",
+                                        db.setup_values(conn, sid))
+            assert got["match"] == "From league-race", got
+        finally:
+            b.stop()
+            conn.close()
+
+
+def test_sixth_gear_can_be_written_on_a_car_that_numbers_gears_from_one():
+    """write_setup refused INTERNAL_GEAR_7, the file's sixth gear, as not
+    valid for the car, and would have clamped INTERNAL_GEAR_2 -- first
+    gear -- against second gear's range."""
+    with temp_db() as path, tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        conn = db.connect(path)
+        sid = make_session(conn, car=VOLVO)
+        b = _bridge(path, sid)
+        try:
+            post(b.port, "/setup", {"car": VOLVO, "spinners": VOLVO_SPINNERS})
+            out = setups.write_setup(
+                root, root / "ranges", VOLVO, "rt_daytona", "claude_test",
+                {"INTERNAL_GEAR_7": 7, "INTERNAL_GEAR_2": 8},
+                game_ranges=db.setup_ranges(conn, VOLVO))
+            assert out["written"].get("INTERNAL_GEAR_7") == 7, out
+            # First gear tops out at 6; second gear's 8 is not its range.
+            assert out["written"].get("INTERNAL_GEAR_2") == 6, out
+        finally:
+            b.stop()
+            conn.close()
+
+
 if __name__ == "__main__":
     sys.exit(1 if run_module(globals()) else 0)

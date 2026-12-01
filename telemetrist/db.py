@@ -11,6 +11,7 @@ first release needs an explicit ALTER here.
 
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -19,7 +20,7 @@ from . import analysis
 from .sims import calibration
 
 # Bump when the schema changes and add a matching step in _migrate().
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 # How many wheels have to be off the valid surface before a lap counts as
 # having exceeded track limits. Four is the count AC itself treats as
@@ -752,9 +753,88 @@ def _migrate(conn) -> list[str]:
             log.append(f"samples: {len(added)} tread temperature and camber "
                        "columns added; laps recorded before this have none")
 
+    if version < 23:
+        # v23: gears the game numbered from one, stored one gear off from
+        # the setup files. Renamed, and every fingerprint over them
+        # recomputed, so the setup measured before the upgrade is the one
+        # the app reports after it rather than a garage stop.
+        cars, fps = _renumber_stored_gears(conn)
+        if cars or fps:
+            log.append(f"gears renumbered as the setup files number them for "
+                       f"{cars} car(s); {fps} measured setup(s) re-keyed")
+
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
     return log
+
+
+def _gear_number(name: str) -> int | None:
+    m = _GEAR.fullmatch(name)
+    return int(m.group(1)) if m else None
+
+
+def _renumber_stored_gears(conn) -> tuple[int, int]:
+    """The v23 step: (cars renamed, fingerprints re-keyed).
+
+    Highest gear first, so renaming 6 to 7 never lands on a 7 that is
+    still waiting to become 8. Experiments keep their names: no car that
+    numbers gears from one had an A/B stored before this.
+    """
+    def renamed(names):
+        return sorted(file_section_names(names).items(),
+                      key=lambda kv: -_gear_number(kv[0]))
+
+    cars = []
+    if _table_exists(conn, "setup_ranges"):
+        cars = [r[0] for r in conn.execute(
+            "SELECT DISTINCT car FROM setup_ranges WHERE name = ?",
+            (FIRST_GEAR_AS_REPORTED,))]
+    for table in ("setup_ranges", "display_observations", "display_notes"):
+        if not _table_exists(conn, table):
+            continue
+        for car in cars:
+            names = [r[0] for r in conn.execute(
+                f"SELECT DISTINCT name FROM {table} WHERE car = ?", (car,))]
+            for old, new in renamed(names + [FIRST_GEAR_AS_REPORTED]):
+                conn.execute(f"UPDATE OR REPLACE {table} SET name = ?"
+                             f" WHERE car = ? AND name = ?", (new, car, old))
+    if _table_exists(conn, "setup_values"):
+        sids = [r[0] for r in conn.execute(
+            "SELECT DISTINCT session_id FROM setup_values WHERE name = ?",
+            (FIRST_GEAR_AS_REPORTED,))]
+        for sid in sids:
+            names = [r[0] for r in conn.execute(
+                "SELECT name FROM setup_values WHERE session_id = ?", (sid,))]
+            for old, new in renamed(names):
+                conn.execute("UPDATE OR REPLACE setup_values SET name = ?"
+                             " WHERE session_id = ? AND name = ?",
+                             (new, sid, old))
+
+    fps = 0
+    if _table_exists(conn, "setup_fingerprints"):
+        rows = conn.execute(
+            "SELECT fp, car, values_json, first_seen_at"
+            " FROM setup_fingerprints WHERE values_json LIKE ?",
+            (f'%"{FIRST_GEAR_AS_REPORTED}"%',)).fetchall()
+        for old_fp, car, raw, seen in rows:
+            values = json.loads(raw)
+            names = file_section_names(values)
+            values = {names.get(k, k): v for k, v in values.items()}
+            new_fp = setup_fingerprint(car, values)
+            conn.execute(
+                "INSERT OR IGNORE INTO setup_fingerprints (fp, car,"
+                " values_json, first_seen_at) VALUES (?,?,?,?)",
+                (new_fp, car, json.dumps(values, sort_keys=True), seen))
+            for table in ("setup_history", "laps", "sessions"):
+                col = "fp" if table == "setup_history" else "setup_fp"
+                if _table_exists(conn, table) and \
+                        col in _columns(conn, table):
+                    conn.execute(f"UPDATE {table} SET {col} = ?"
+                                 f" WHERE {col} = ?", (new_fp, old_fp))
+            conn.execute("DELETE FROM setup_fingerprints WHERE fp = ?",
+                         (old_fp,))
+            fps += 1
+    return len(cars), fps
 
 
 def excursion_pairs(samples: list[tuple]) -> list[tuple]:
@@ -1235,6 +1315,29 @@ def get_session(conn, session_id: int) -> dict | None:
     return dict(r) if r else None
 
 
+FIRST_GEAR_AS_REPORTED = "INTERNAL_GEAR_1"
+_GEAR = re.compile(r"INTERNAL_GEAR_(\d+)")
+
+
+def file_section_names(names) -> dict:
+    """{name as the game reports it: the setup file's section}, for the
+    names that differ.
+
+    A setup file counts gears from reverse: 0 reverse, 1 neutral, so
+    first gear is [INTERNAL_GEAR_2]. Some cars report their gear spinners
+    counted from first gear instead, INTERNAL_GEAR_1 to 6. Filed as
+    reported, every gear sits one off: sixth gear's range is missing,
+    first gear is clamped against second's, and a loaded setup matches no
+    file. No file holds INTERNAL_GEAR_1, so a list that has it is counted
+    from first gear, and every gear in it moves up one.
+    """
+    names = set(names)
+    if FIRST_GEAR_AS_REPORTED not in names:
+        return {}
+    return {n: f"INTERNAL_GEAR_{_gear_number(n) + 1}"
+            for n in names if _gear_number(n) is not None}
+
+
 def store_setup_snapshot(conn, session_id: int, car: str,
                          spinners: list[dict], state: str = "",
                          reason: str = "") -> dict:
@@ -1242,8 +1345,15 @@ def store_setup_snapshot(conn, session_id: int, car: str,
 
     Ranges are keyed on the car alone -- they are a property of the car,
     not of a session -- while values belong to the session, because that is
-    what identifies which setup was loaded for these laps.
+    what identifies which setup was loaded for these laps. Both are filed
+    under the setup files' section names (file_section_names), since that
+    is what they are compared with and written into.
     """
+    names = file_section_names(s.get("name") for s in spinners
+                               if s.get("name"))
+    if names:
+        spinners = [dict(s, name=names.get(s.get("name"), s.get("name")))
+                    for s in spinners]
     now = time.time()
     ranges, values = 0, 0
     for s in spinners:
