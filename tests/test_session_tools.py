@@ -180,6 +180,9 @@ def test_a_game_without_a_feature_says_so_rather_than_guessing():
     finally:
         s._active_session = active
         del sims.GAMES["bare"]
+        # The newest session is the active one for every later test here.
+        s._conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+        s._conn.commit()
 
 
 if __name__ == "__main__":
