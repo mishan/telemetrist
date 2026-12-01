@@ -854,6 +854,11 @@ def test_v23_renumbers_gears_a_car_reported_from_one():
                          " updated_at) VALUES (?,?,?,?)", (sid2, name, v, now))
         conn.execute("INSERT INTO display_notes (car, name, note, noted_at)"
                      " VALUES (?,?,?,?)", (car, "INTERNAL_GEAR_6", "6th", now))
+        # Read off a setup file's sixth gear, a name the game never reported.
+        conn.execute("INSERT INTO display_observations (car, name, stored,"
+                     " displayed, units, source, noted_at) VALUES"
+                     " (?,?,?,?,?,?,?)",
+                     (car, "INTERNAL_GEAR_7", 13, 1.1, "", "driver", now))
         old_fp = db.record_measured_setup(conn, sid, car, old, now)
         other_fp = db.record_measured_setup(conn, sid2, "other_car", other,
                                             now)
@@ -876,6 +881,8 @@ def test_v23_renumbers_gears_a_car_reported_from_one():
             notes = [r["name"] for r in conn.execute(
                 "SELECT name FROM display_notes WHERE car = ?", (car,))]
             assert notes == ["INTERNAL_GEAR_7"], notes
+            assert list(db.display_observations(conn, car)) == [
+                "INTERNAL_GEAR_7"]
 
             new_fp = db.setup_fingerprint(car, new)
             assert db.measured_setup_at(conn, sid) == new_fp
@@ -895,6 +902,43 @@ def test_v23_renumbers_gears_a_car_reported_from_one():
             assert conn.execute("SELECT COUNT(*) FROM setup_history"
                                 " WHERE session_id = ?",
                                 (sid,)).fetchone()[0] == rows
+        finally:
+            conn.close()
+
+
+def test_a_server_starting_mid_migration_does_not_migrate_again():
+    """Two servers starting on the same old file: the one that finds the
+    other mid-upgrade waits and leaves the result alone, rather than
+    shifting the renamed gears a second time."""
+    import threading
+    car = "pm3dm_volvo_s40_btcc"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "v22.db"
+        conn = db.connect(path)
+        for n in range(1, 7):
+            conn.execute(
+                "INSERT INTO setup_ranges (car, name, label, min_value,"
+                " max_value, step, updated_at) VALUES (?,?,?,?,?,?,?)",
+                (car, f"INTERNAL_GEAR_{n}", "", 0, 9, 1, time.time()))
+        conn.execute("PRAGMA user_version = 22")
+        conn.commit()
+        conn.close()
+        first = sqlite3.connect(path, isolation_level=None)
+        first.execute("BEGIN IMMEDIATE")
+        for n in range(6, 0, -1):
+            first.execute("UPDATE setup_ranges SET name = ? WHERE name = ?",
+                          (f"INTERNAL_GEAR_{n + 1}", f"INTERNAL_GEAR_{n}"))
+        first.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION}")
+        second = threading.Thread(target=lambda: db.connect(path).close())
+        second.start()
+        time.sleep(0.5)
+        first.execute("COMMIT")
+        first.close()
+        second.join()
+        conn = db.connect(path)
+        try:
+            assert sorted(db.setup_ranges(conn, car)) == [
+                f"INTERNAL_GEAR_{n}" for n in range(2, 8)]
         finally:
             conn.close()
 

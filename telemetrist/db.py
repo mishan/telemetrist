@@ -553,6 +553,14 @@ def _migrate(conn) -> list[str]:
 
     if version >= SCHEMA_VERSION:
         return log
+    # Several servers can start on the same old file at once, and some
+    # steps must run only once: take the write lock, then read the version
+    # again in case another server has just migrated.
+    conn.execute("BEGIN IMMEDIATE")
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version >= SCHEMA_VERSION:
+        conn.rollback()
+        return log
 
     if version < 1:
         # v1: setup attribution moved from sessions to laps.
@@ -789,13 +797,17 @@ def _renumber_stored_gears(conn) -> tuple[int, int]:
         cars = [r[0] for r in conn.execute(
             "SELECT DISTINCT car FROM setup_ranges WHERE name = ?",
             (FIRST_GEAR_AS_REPORTED,))]
-    for table in ("setup_ranges", "display_observations", "display_notes"):
-        if not _table_exists(conn, table):
-            continue
-        for car in cars:
-            names = [r[0] for r in conn.execute(
-                f"SELECT DISTINCT name FROM {table} WHERE car = ?", (car,))]
-            for old, new in renamed(names + [FIRST_GEAR_AS_REPORTED]):
+    for car in cars:
+        # Only the names the game reported are one off. A reading filed
+        # under a file's name the game never reported, its top gear,
+        # already means what it says.
+        reported = [r[0] for r in conn.execute(
+            "SELECT name FROM setup_ranges WHERE car = ?", (car,))]
+        for table in ("setup_ranges", "display_observations",
+                      "display_notes"):
+            if not _table_exists(conn, table):
+                continue
+            for old, new in renamed(reported):
                 conn.execute(f"UPDATE OR REPLACE {table} SET name = ?"
                              f" WHERE car = ? AND name = ?", (new, car, old))
     if _table_exists(conn, "setup_values"):
