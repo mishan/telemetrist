@@ -1583,7 +1583,8 @@ def gearing(samples: list[dict], limiter_rpm: float | None) -> dict:
         return out
 
     # The longest unbroken stretch on the limiter in top gear.
-    best, run, total_s, total_m = None, [], 0.0, 0.0
+    best, best_s, run, run_s = None, 0.0, [], 0.0
+    total_s, total_m = 0.0, 0.0
     for prev, s in zip(samples, samples[1:]):
         on = (s.get("gear") == top_gear
               and (s.get("gas") or 0) >= GEARING_GAS
@@ -1593,10 +1594,12 @@ def gearing(samples: list[dict], limiter_rpm: float | None) -> dict:
             total_s += dt
             total_m += s["speed_kmh"] / 3.6 * dt
             run.append(s)
+            run_s += dt
         if run and (not on or s is samples[-1]):
-            if best is None or len(run) > len(best):
-                best = run
-            run = []
+            # By time, not samples: the collector skips unchanged ticks.
+            if best is None or run_s > best_s:
+                best, best_s = run, run_s
+            run, run_s = [], 0.0
     out["on_limiter_s"] = round(total_s, 1)
     out["on_limiter_m"] = round(total_m)
     if best and len(best) > 1:
@@ -1642,7 +1645,7 @@ def ratio_from_item(text) -> float | None:
         v = float(text)
     except (TypeError, ValueError):
         return None
-    return v if v > 0 else None
+    return v if v > 0 and math.isfinite(v) else None
 
 
 def _item_at(entry, setting):
@@ -1696,9 +1699,10 @@ def gear_options(gearing: dict, items: dict, values: dict) -> dict | None:
                          "kmh_at_limiter": round(k / (r * rf) * limiter, 1),
                          "current": setting == values[name]})
         out["gears"][str(g["gear"])] = rows
-        top = (k, rg)
+        if g["gear"] == gearing.get("top_gear"):
+            top = (k, rg)
     if top is None:
-        return None
+        return out if out["gears"] else None
     k, rg = top
     texts, lo, step = final
     for i, text in enumerate(texts):

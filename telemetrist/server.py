@@ -2015,6 +2015,9 @@ def lap_summary(lap_id: int,
 def _gear_options(lap: dict, gearing: dict) -> dict | None:
     """Each gear and final-drive setting priced in km/h at the limiter, from
     the setup this lap measured and the screen's text for every setting."""
+    if lap.get("setup_changed"):
+        # The lap's medians mix two setups' ratios.
+        return None
     fp = lap.get("setup_fp")
     values = db.setup_fingerprint_values(_conn, [fp]).get(fp) if fp else None
     if not values:

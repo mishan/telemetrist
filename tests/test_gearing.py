@@ -41,6 +41,13 @@ def _lap(phases, dt_ms=40):
     return out
 
 
+def _end_session(conn, sid):
+    """The newest live session is the active one for every later server
+    test; a heartbeat long stopped ends it."""
+    conn.execute("UPDATE sessions SET last_seen_at = 0 WHERE id = ?", (sid,))
+    conn.commit()
+
+
 def test_a_lap_on_the_limiter_says_how_long_and_in_which_gear():
     samples = _lap([(4, 4, 150, 186, 1.0), (5, 4, 186, 213, 1.0),
                     (6, 6, 213, 243.1, 1.0), (6, 6, 243.1, 243.1, 1.0),
@@ -55,6 +62,19 @@ def test_a_lap_on_the_limiter_says_how_long_and_in_which_gear():
     at = {row["gear"]: row["kmh_at_limiter"] for row in g["gears"]}
     assert abs(at[6] - 243.1) < 1 and abs(at[5] - 213.2) < 1, at
     assert "limiter" in g["verdict"] and "6" in g["verdict"], g["verdict"]
+
+
+def test_the_longest_stretch_on_the_limiter_is_the_longest_in_time():
+    """The collector skips ticks that did not change, so a stretch can be
+    longer in time than another with more samples."""
+    samples = _lap([(6, 1, 243.1, 243.1, 1.0), (6, 1, 243, 200, 0.0),
+                    (6, 2, 243.1, 243.1, 1.0)])
+    later = samples[50]["t_ms"]
+    samples = [s for i, s in enumerate(samples)
+               if s["t_ms"] < later or i % 5 == 0]
+    g = analysis.gearing(samples, limiter_rpm=LIMIT)
+    start = next(s["norm_pos"] for s in samples if s["t_ms"] >= later)
+    assert g["from_pos"] >= start, (g, start)
 
 
 def test_a_lap_summary_says_where_top_gear_sat_on_the_limiter():
@@ -73,11 +93,14 @@ def test_a_lap_summary_says_where_top_gear_sat_on_the_limiter():
     samples = _lap([(4, 4, 150, 186, 1.0), (5, 4, 186, 213, 1.0),
                     (6, 6, 213, 243.1, 1.0), (6, 6, 243.1, 243.1, 1.0),
                     (6, 3, 243, 180, 0.0)])
-    lap = db.store_lap(s._conn, sid, 1, 23000, True,
-                       [tuple(x.get(c, 0.0) for c in db.SAMPLE_COLUMNS[1:])
-                        for x in samples])
-    g = json.loads(s.lap_summary(lap))["gearing"]
-    assert g["where"].startswith("from "), g
+    try:
+        lap = db.store_lap(s._conn, sid, 1, 23000, True,
+                           [tuple(x.get(c, 0.0) for c in db.SAMPLE_COLUMNS[1:])
+                            for x in samples])
+        g = json.loads(s.lap_summary(lap))["gearing"]
+        assert g["where"].startswith("from "), g
+    finally:
+        _end_session(s._conn, sid)
 
 
 def test_a_top_gear_that_never_reaches_the_limiter_says_how_far_short():
@@ -161,6 +184,7 @@ def test_a_setting_is_read_as_the_ratio_the_screen_shows():
     assert abs(analysis.ratio_from_item("13/43") - 43 / 13) < 1e-9
     assert analysis.ratio_from_item("3.385") == 3.385
     assert analysis.ratio_from_item("Hard") is None
+    assert analysis.ratio_from_item("Infinity") is None
 
 
 def test_every_sixth_gear_setting_is_priced_in_kmh_at_the_limiter():
@@ -168,7 +192,7 @@ def test_every_sixth_gear_setting_is_priced_in_kmh_at_the_limiter():
     limiter. Setting 7 (21/26) was driven too, on lap 845 of the night, and
     topped out on the limiter at 252.9-253.1. The prediction has to land
     there from the setting-13 lap alone."""
-    gearing = {"limiter_rpm": LIMIT, "gears": [
+    gearing = {"limiter_rpm": LIMIT, "top_gear": 6, "gears": [
         {"gear": 6, "kmh_per_1000_rpm": 280.4 / LIMIT * 1000}]}
     items = {"INTERNAL_GEAR_7": (SIXTH, 0, 1), "FINAL_RATIO": (FINAL, 0, 1)}
     values = {"INTERNAL_GEAR_7": 13, "FINAL_RATIO": 11}
@@ -183,10 +207,51 @@ def test_every_sixth_gear_setting_is_priced_in_kmh_at_the_limiter():
     assert abs(final[10]["top_gear_kmh_at_limiter"] - 280.4 * 43 / 44) < 0.3
 
 
+def test_the_final_drive_is_priced_only_from_top_gear():
+    """Fifth has the screen's text and sixth, the top gear, does not:
+    fifth is priced, and the final drive, priced for top gear, is not."""
+    gearing = {"limiter_rpm": LIMIT, "top_gear": 6, "gears": [
+        {"gear": 5, "kmh_per_1000_rpm": 25.0},
+        {"gear": 6, "kmh_per_1000_rpm": 33.0}]}
+    items = {"INTERNAL_GEAR_6": (SIXTH, 0, 1), "FINAL_RATIO": (FINAL, 0, 1)}
+    values = {"INTERNAL_GEAR_6": 13, "FINAL_RATIO": 11}
+    opts = analysis.gear_options(gearing, items, values)
+    assert list(opts["gears"]) == ["5"] and opts["final"] == [], opts
+
+
 def test_without_the_screens_text_there_are_no_options():
     gearing = {"limiter_rpm": LIMIT, "gears": [
         {"gear": 6, "kmh_per_1000_rpm": 33.0}]}
     assert analysis.gear_options(gearing, {}, {"INTERNAL_GEAR_7": 13}) is None
+
+
+def test_a_lap_whose_setup_changed_prices_nothing():
+    """Its medians mix the two setups' ratios."""
+    import os
+    from support import lasting_dir, make_session
+    from telemetrist import db
+    os.environ.setdefault("TELEMETRIST_DATA", lasting_dir("gearing-"))
+    os.environ.setdefault("TELEMETRIST_BRIDGE_PORT", "0")
+    os.environ.setdefault("TELEMETRIST_NO_AUTOSTART", "1")
+    import importlib
+    s = importlib.import_module("telemetrist.server")
+    car = "gearing_test_car"
+    sid = make_session(s._conn, car=car)
+    db.store_setup_snapshot(s._conn, sid, car, [
+        {"name": "INTERNAL_GEAR_7", "min": 0, "max": 13, "step": 1,
+         "value": 13, "items": SIXTH},
+        {"name": "FINAL_RATIO", "min": 0, "max": 11, "step": 1,
+         "value": 11, "items": FINAL}])
+    fp = db.measured_setup_at(s._conn, sid)
+    gearing = {"limiter_rpm": LIMIT, "top_gear": 6, "gears": [
+        {"gear": 6, "kmh_per_1000_rpm": 33.0}]}
+    try:
+        for changed, priced in ((False, True), (True, False)):
+            lap = {"car": car, "setup_fp": fp, "setup_changed": changed}
+            got = s._gear_options(lap, gearing)
+            assert (got is not None) == priced, (changed, got)
+    finally:
+        _end_session(s._conn, sid)
 
 
 if __name__ == "__main__":
