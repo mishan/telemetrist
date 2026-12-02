@@ -321,6 +321,8 @@ def identify_setup(ac_docs_dir: Path, car: str, track: str,
     if not values:
         return {"match": None, "candidates": [], "compared": 0,
                 "reason": "no live setup values; is the in-game app running?"}
+    # The game reports COMPOUND; a setup file stores the same setting as TYRES.
+    values = {file_section(k): v for k, v in values.items()}
 
     # Sessions report a layout id ('mugello_osrw', 'ks_silverstone_gp')
     # while setups are filed under the track folder. The resolved folder is
@@ -865,7 +867,9 @@ def free_name_for(ac_docs_dir: Path, car: str, track: str,
 # under another. COMPOUND is the setup screen's tyre spinner; the file
 # section is [TYRES], and a [COMPOUND] section in a file is ignored.
 FILE_SECTIONS = {"COMPOUND": "TYRES"}
-GAME_SECTIONS = {v: k for k, v in FILE_SECTIONS.items()}
+# Each name to its other spelling, either way round: ranges come from the
+# game (COMPOUND) or from a setup.ini (TYRES).
+SETTING_ALIASES = {**FILE_SECTIONS, **{v: k for k, v in FILE_SECTIONS.items()}}
 
 
 def file_section(name: str) -> str:
@@ -910,6 +914,10 @@ def write_setup(ac_docs_dir: Path, ranges_dir: Path, car: str, track: str,
 
     Returns a report of what was written, clamped, or dropped.
     """
+    both = [k for k in values if SETTING_ALIASES.get(k) in values]
+    if both:
+        raise ValueError(
+            " and ".join(sorted(both)) + " are one setting; give only one.")
     if not _NAME_RE.match(name):
         raise ValueError(
             "setup name must be 1-61 characters of letters, digits, spaces, "
@@ -976,7 +984,7 @@ def write_setup(ac_docs_dir: Path, ranges_dir: Path, car: str, track: str,
         # against the game's range, write it under the file's name.
         section = file_section(asked)
         checked = (asked if ranges is None or asked in ranges
-                   else GAME_SECTIONS.get(asked, asked))
+                   else SETTING_ALIASES.get(asked, asked))
         if ranges is not None:
             if checked not in ranges:
                 # Not in the car's setup.ini: AC would silently ignore it.
@@ -1029,7 +1037,7 @@ def write_setup(ac_docs_dir: Path, ranges_dir: Path, car: str, track: str,
     # existence check above is what stands between here and a lost setup.
     # Re-tested rather than assumed: overwrite=True with no existing file is
     # a perfectly ordinary call.
-    if path.exists():
+    if overwrite and path.exists():
         stamp = time.strftime("%Y%m%d-%H%M%S")
         backup = d / f"{name}.ini.bak-{stamp}"
         n = 1
@@ -1042,8 +1050,14 @@ def write_setup(ac_docs_dir: Path, ranges_dir: Path, car: str, track: str,
         report["backups_kept"] = _prune_backups(d, name)
 
     d.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        cp.write(f, space_around_delimiters=False)
+    # "x": another writer may have created the file since the check above.
+    try:
+        with open(path, "w" if overwrite else "x", encoding="utf-8") as f:
+            cp.write(f, space_around_delimiters=False)
+    except FileExistsError:
+        raise SetupExistsError(
+            f"'{name}' already exists for {car} at {track} ({path}). "
+            "Nothing was written.") from None
 
     report["path"] = str(path)
     if ranges is None:

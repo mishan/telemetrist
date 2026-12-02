@@ -27,6 +27,7 @@ CORS answer), and every response carries a Content-Security-Policy.
 
 import base64
 import json
+import math
 import os
 import re
 import threading
@@ -151,7 +152,9 @@ def car_files(car_dir: Path) -> dict[str, bytes]:
     if data.is_dir():
         for p in sorted(data.iterdir()):
             if p.is_file():
-                b = p.read_bytes()
+                # One byte past the budget is enough to know it is over.
+                with open(p, "rb") as f:
+                    b = f.read(MAX_CAR_BYTES - total + 1)
                 total += len(b)
                 if total > MAX_CAR_BYTES:
                     raise ValueError("the car's data folder is too large")
@@ -166,7 +169,7 @@ def car_files(car_dir: Path) -> dict[str, bytes]:
 
 
 def saved_setups(docs: Path, car: str, track: str) -> list[str]:
-    d = setups.setup_dir(docs, car, track, loose=False)
+    d = setups.setup_dir(docs, car, track)
     if d is None:
         return []
     paths = [p for p in d.glob("*.ini") if p.is_file()]
@@ -192,6 +195,12 @@ class LapseerServer:
         self._stop = threading.Event()
         self._conn = None
         self._conn_lock = threading.Lock()
+        # One save at a time from the name check to the file, so two saves
+        # of one new name cannot both pass the check.
+        self._save_lock = threading.Lock()
+        # Held while publishing or tearing down the listener, so a retry
+        # cannot bind after stop().
+        self._bind_lock = threading.Lock()
         self._listing: dict[str, tuple[float, list]] = {}
         self.error: str | None = None
         self.holder: dict | None = None
@@ -200,6 +209,8 @@ class LapseerServer:
 
     def _db(self, fn, *args):
         with self._conn_lock:
+            if self._stop.is_set():
+                raise RuntimeError("the LapSeer port is shutting down")
             if self._conn is None:
                 self._conn = db.connect(self._db_path)
             return fn(self._conn, *args)
@@ -269,9 +280,16 @@ class LapseerServer:
         if not isinstance(values, dict) or not values or not all(
                 isinstance(k, str) and _KEY.match(k)
                 and isinstance(v, (int, float)) and not isinstance(v, bool)
+                and math.isfinite(v)
                 for k, v in values.items()):
             return 400, {"error": "values must be an object of setting "
                                   "names (as in setup files) to numbers."}
+        with self._save_lock:
+            return self._save(car, track, name, base, values)
+
+    def _save(self, car, track, name, base, values) -> tuple[int, dict]:
+        # Read once: the completeness check and the write must use one set.
+        game_ranges = self._db(db.setup_ranges, car)
         existing = saved_setups(self._docs, car, track)
         if name.lower() in {n.lower() for n in existing}:
             return 409, {"error": f"A setup called '{name}' already exists "
@@ -285,10 +303,14 @@ class LapseerServer:
             # A setup file without a setting leaves whatever the car had
             # loaded before it, not the default (tested in AC): a partial
             # file is a different car each time it is loaded.
-            ranges = self._db(db.setup_ranges, car)
-            missing = sorted(k for k in ranges
-                             if setups.file_section(k) not in values
-                             and k not in values)
+            try:
+                ranges, _ = setups.resolve_ranges(self._ranges_dir, car,
+                                                  game_ranges)
+            except setups.SetupParseError:
+                ranges = None       # write_setup refuses it, and says why
+            missing = sorted(k for k in ranges or ()
+                             if k not in values
+                             and setups.SETTING_ALIASES.get(k) not in values)
             if missing:
                 return 422, {"error": "Without a base setup the values must "
                                       "cover every setting, or the car keeps "
@@ -297,7 +319,7 @@ class LapseerServer:
         try:
             report = setups.write_setup(
                 self._docs, self._ranges_dir, car, track, name, values, base,
-                game_ranges=self._db(db.setup_ranges, car),
+                game_ranges=game_ranges,
                 display=self._db(db.setup_display, car),
                 overwrite=False, allow_unclamped=False)
         except setups.SetupExistsError:
@@ -385,7 +407,8 @@ class LapseerServer:
                 if p == ["hello"]:
                     return self._send(200, srv.hello())
                 root = srv._root()
-                if p[0] in ("cars", "tracks", "car", "line", "setups") \
+                if p[0] in ("cars", "tracks", "car", "line", "ranges",
+                            "setups") \
                         and root is None:
                     return self._send(409, {
                         "error": "The Assetto Corsa install was not found. "
@@ -436,8 +459,9 @@ class LapseerServer:
                     return self._send(200, {
                         "line": base64.b64encode(f.read_bytes()).decode()})
                 if len(p) == 2 and p[0] == "ranges":
-                    if not plain_name(p[1]):
-                        return self._send(404, {"error": "unknown car"})
+                    if _installed(root, "cars", p[1]) is None:
+                        return self._send(404, {
+                            "error": "That car is not installed."})
                     rows = srv.ranges(p[1])
                     if rows is None:
                         return self._send(404, {
@@ -476,8 +500,11 @@ class LapseerServer:
                 if not 0 < n <= MAX_BODY_BYTES:
                     return self._send(413 if n > 0 else 400,
                                       {"error": "bad body length"})
+                raw = self.rfile.read(n)
+                if len(raw) != n:
+                    return self._send(400, {"error": "incomplete body"})
                 try:
-                    body = json.loads(self.rfile.read(n))
+                    body = json.loads(raw)
                 except ValueError:
                     return self._send(400, {"error": "bad JSON"})
                 if not isinstance(body, dict):
@@ -504,19 +531,22 @@ class LapseerServer:
         return PLACEHOLDER.encode()
 
     def _try_bind(self) -> bool:
-        try:
-            self._server = _ExclusiveHTTPServer(("127.0.0.1", self._port),
-                                                self._handler)
-        except OSError as e:
-            if self.holder is None:
-                self.error = f"LapSeer port {self._port} is taken: {e}"
-            return False
-        self.error = None
-        self.holder = None
-        self._port = self._server.server_address[1]
-        threading.Thread(target=self._server.serve_forever,
-                         daemon=True).start()
-        return True
+        with self._bind_lock:
+            if self._stop.is_set():
+                return True
+            try:
+                self._server = _ExclusiveHTTPServer(
+                    ("127.0.0.1", self._port), self._handler)
+            except (OSError, OverflowError) as e:
+                if self.holder is None:
+                    self.error = f"LapSeer port {self._port} is taken: {e}"
+                return False
+            self.error = None
+            self.holder = None
+            self._port = self._server.server_address[1]
+            threading.Thread(target=self._server.serve_forever,
+                             daemon=True).start()
+            return True
 
     def _retry(self):
         from . import ports
@@ -536,11 +566,12 @@ class LapseerServer:
         return f"http://127.0.0.1:{self._port}/lapseer/"
 
     def stop(self):
-        self._stop.set()
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-            self._server = None
+        with self._bind_lock:
+            self._stop.set()
+            server, self._server = self._server, None
+        if server is not None:
+            server.shutdown()
+            server.server_close()
         with self._conn_lock:
             if self._conn is not None:
                 self._conn.close()

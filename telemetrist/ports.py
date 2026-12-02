@@ -11,6 +11,7 @@ Windows can report a listening socket's owner as PID 0 (System Idle
 Process), which names nobody.
 """
 
+import http.client
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import urllib.error
 import urllib.request
 
 ASK_TIMEOUT_S = 1.0
+PROBE_HEADER = "X-Telemetrist-Probe"
 
 
 def _ask(port: int, timeout: float,
@@ -27,13 +29,15 @@ def _ask(port: int, timeout: float,
     """(something answered, its JSON at `path` if it gave one)."""
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}",
-        headers={"Host": f"127.0.0.1:{port}"})
+        # The probe header keeps a telemetrist holder from counting this
+        # as its in-game app checking in.
+        headers={"Host": f"127.0.0.1:{port}", PROBE_HEADER: "1"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             body = r.read(65536)
     except urllib.error.HTTPError:
         return True, None
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return False, None
     try:
         data = json.loads(body)
@@ -187,18 +191,22 @@ def holder(port: int, timeout: float = ASK_TIMEOUT_S) -> dict:
               "the in-game app and the pages for every chat.")
     elif tm:
         out["summary"] = (
-            f"Port {port} is held by an older telemetrist, {who}, that does "
-            f"not say which program started it. If no other chat is open, "
+            f"Port {port} is held by an older telemetrist, or one that "
+            f"cannot tell which program started it, {who}. If no other chat "
+            f"is open, "
             f"it is probably orphaned"
             + (f"; stop it with: {stop_command(pid)}" if pid else "") + ".")
     elif answers:
         out["summary"] = (
             f"Port {port} is held by a program that is not telemetrist, "
             f"{who}. Close it, or give telemetrist another port.")
+    elif pid:
+        out["summary"] = (
+            f"Port {port} is held by {who}, which did not answer over HTTP "
+            f"within {timeout:g} s.")
     else:
         out["summary"] = (
             f"Nothing is listening on port {port} now"
-            + (f"; the OS names {who}" if pid else "")
             + ". A port freed this recently may still be closing; it "
               "clears within a few minutes.")
     return out

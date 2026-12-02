@@ -8,6 +8,7 @@ holder is asked first: a telemetrist names itself in /status.
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -111,6 +112,43 @@ def test_a_free_port_says_nothing_is_listening():
     h = ports.holder(port)
     assert h["answers"] is False and h["telemetrist"] is False, h
     assert "nothing" in h["summary"].lower(), h
+
+
+def test_a_listener_that_does_not_speak_http_is_still_described():
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen()
+    port = srv.getsockname()[1]
+
+    def greet():
+        c, _ = srv.accept()
+        c.sendall(b"SSH-2.0-not-http\r\n")
+        c.close()
+    threading.Thread(target=greet, daemon=True).start()
+    try:
+        h = ports.holder(port)
+    finally:
+        srv.close()
+    assert h["telemetrist"] is False and h["summary"], h
+
+
+def test_a_port_check_does_not_count_as_the_app_checking_in():
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "t.db"
+        conn = db.connect(path)
+        make_session(conn)
+        br = B.Bridge(path, FakeCollector(running=True), 0)
+        br.start()
+        try:
+            h = ports.holder(br.port)
+            seen = br.app_seen_at
+            get(br.port, "/status")
+        finally:
+            br.stop()
+            conn.close()
+    assert h["telemetrist"] is True, h
+    assert seen is None, seen
+    assert br.app_seen_at is not None
 
 
 def test_status_names_the_server_process():

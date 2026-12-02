@@ -162,6 +162,12 @@ BIND_RETRY_SECONDS = 300.0
 # sessions db.SESSION_STALE_SECONDS decides.
 OTHER_INSTANCE_STALE_SECONDS = 900.0
 
+# The program that started this server, read at import: on Unix a server
+# whose parent exits is handed to init (or a subreaper), and getppid() would
+# then name that, a live process, instead of the parent that is gone. A
+# parent of 1 or less already is unknown.
+_LAUNCHED_BY = os.getppid() if os.getppid() > 1 else None
+
 DASH_PAGE = Path(__file__).with_name("dash.html")
 OVERLAY_PAGE = Path(__file__).with_name("overlay.html")
 DASH_LAN_PORT = 9667
@@ -575,7 +581,8 @@ class Bridge:
                         db.pit_wall_asks_after, after)})
                 if self.token is not None or self.path != "/status":
                     return self._send(404, {"error": "unknown path"})
-                bridge.app_seen_at = time.monotonic()
+                if not self.headers.get(ports.PROBE_HEADER):
+                    bridge.app_seen_at = time.monotonic()
                 self._send(200, {**bridge.status_snapshot(),
                                  "message": bridge.get_message(),
                                  "server": bridge.identity()})
@@ -990,7 +997,7 @@ class Bridge:
         """Which process this is, for /status: what lets another instance
         that cannot bind the port tell a live chat's server holding it from
         an orphaned one (ports.holder)."""
-        return {"pid": os.getpid(), "parent_pid": os.getppid(),
+        return {"pid": os.getpid(), "parent_pid": _LAUNCHED_BY,
                 "version": self.version}
 
     def port_holder(self, wait: float = 0.0) -> dict | None:

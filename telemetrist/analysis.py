@@ -1136,8 +1136,8 @@ def lap_traffic(subject: list[tuple[float, float]],
 
     subject: the lap's (wall clock, spline) samples. others: every other
     car's (wall clock, spline) trace over the same stretch of time, by
-    name. A gap is measured along the lap, positive when the other car is
-    ahead. `towed_share` / `pushed_share`: the share of the lap's samples
+    any key, which `near` and `checked` give back. A gap is measured
+    along the lap, positive when the other car is ahead. `towed_share` / `pushed_share`: the share of the lap's samples
     with a car within near_m ahead / behind; `ahead_m` / `behind_m`: the
     typical (median) gap to it while it was. `checked`: the cars that were
     on track while the lap was driven -- a "solo" verdict covers those and

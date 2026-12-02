@@ -2514,24 +2514,28 @@ def rival_lap_traffic(conn, session_id: int, car_index: int, lap_count: int,
     t0 = span[0] - TRAFFIC_FETCH_MARGIN_S
     t1 = span[1] + TRAFFIC_FETCH_MARGIN_S
     rows = conn.execute(
-        "SELECT rowid, car_index, lap_count, spline, t_ms, created_at"
-        " FROM rival_samples WHERE session_id = ?"
-        " AND created_at BETWEEN ? AND ? AND speed_kmh < ?",
-        (session_id, t0, t1, RIVAL_TELEPORT_KMH))
-    names = rival_names(conn, session_id)
+        "SELECT rowid, car_index, lap_count, spline, speed_kmh, t_ms,"
+        " created_at FROM rival_samples WHERE session_id = ?"
+        " AND created_at BETWEEN ? AND ?",
+        (session_id, t0, t1))
+    # Keyed by car index, not name: names repeat and are truncated. The
+    # driver is -1, which no car index is.
     subject, others = [], {}
+    # Teleport rows are dropped only after timing: the newest row of a batch
+    # is its clock, whatever its speed.
     for t, r in analysis.rival_wall_times([dict(r) for r in rows]):
+        if r["speed_kmh"] >= RIVAL_TELEPORT_KMH:
+            continue
         if r["car_index"] == car_index:
             if r["lap_count"] == lap_count and r["rowid"] >= first:
                 subject.append((t, r["spline"]))
             continue
-        name = names.get(r["car_index"]) or f"car {r['car_index']}"
-        others.setdefault(name, []).append((t, r["spline"]))
+        others.setdefault(r["car_index"], []).append((t, r["spline"]))
     if not subject:
         return None
     subject.sort()
     lo, hi = subject[0][0], subject[-1][0]
-    mine = others.setdefault("you", [])
+    mine = others.setdefault(-1, [])
     for lap in conn.execute(
             "SELECT id, completed_at, lap_time_ms FROM laps"
             " WHERE session_id = ? AND completed_at >= ?"
@@ -2544,8 +2548,13 @@ def rival_lap_traffic(conn, session_id: int, car_index: int, lap_count: int,
             "SELECT t_ms, norm_pos FROM samples WHERE lap_id = ?"
             " ORDER BY t_ms", (lap["id"],)))
     if not mine:
-        del others["you"]
-    return analysis.lap_traffic(subject, others, track_m)
+        del others[-1]
+    out = analysis.lap_traffic(subject, others, track_m)
+    names = rival_names(conn, session_id)
+    for k in ("near", "checked"):
+        out[k] = sorted("you" if i == -1 else names.get(i) or f"car {i}"
+                        for i in out[k])
+    return out
 
 
 def rival_names(conn, session_id: int) -> dict[int, str]:

@@ -91,13 +91,19 @@ def _req(port, method, path, body=None, host=None, ctype=None):
 
 
 def _with_server(fn):
-    with tempfile.TemporaryDirectory() as d:
-        srv, docs = _server(Path(d))
-        try:
-            return fn(srv, docs)
-        finally:
-            srv.stop()
+    before = os.environ.get("TELEMETRIST_AC_ROOT")
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            srv, docs = _server(Path(d))
+            try:
+                return fn(srv, docs)
+            finally:
+                srv.stop()
+    finally:
+        if before is None:
             os.environ.pop("TELEMETRIST_AC_ROOT", None)
+        else:
+            os.environ["TELEMETRIST_AC_ROOT"] = before
 
 
 def _files(docs):
@@ -186,6 +192,31 @@ def test_a_save_is_written_through_the_setup_checks():
         assert r["clamped"]["FRONT_BIAS"]["written"] == 80, r
         text = (docs / "setups" / CAR / TRACK / "sim_v1.ini").read_text()
         assert "[TYRES]\nVALUE=1" in text and "[COMPOUND]" not in text, text
+    _with_server(t)
+
+
+def test_a_save_of_a_number_json_cannot_carry_is_refused():
+    def t(srv, docs):
+        for bad in (b"Infinity", b"-Infinity", b"NaN"):
+            body = (b'{"car": "%s", "track": "%s", "name": "x", "values": '
+                    b'{"FRONT_BIAS": 60, "FUEL": %s, "COMPOUND": 0}}'
+                    % (CAR.encode(), TRACK.encode(), bad))
+            code, r, _ = _req(srv.port, "POST", "/lapseer/v1/setup", body)
+            assert code == 400, (bad, code, r)
+        assert _files(docs) == [], _files(docs)
+    _with_server(t)
+
+
+def test_setups_are_listed_from_the_folder_a_save_writes_to():
+    def t(srv, docs):
+        # Only a layout folder for the track: write_setup files a setup
+        # there, so the list must show it.
+        (docs / "setups" / CAR / TRACK).rmdir()
+        layout = docs / "setups" / CAR / f"{TRACK}_full"
+        layout.mkdir()
+        (layout / "mine.ini").write_text("[FUEL]\nVALUE=10\n")
+        _, s, _ = _req(srv.port, "GET", f"/lapseer/v1/setups/{CAR}/{TRACK}")
+        assert s["setups"] == ["mine"], s
     _with_server(t)
 
 
@@ -364,14 +395,47 @@ def test_the_pages_own_body_saves_on_a_base_setup():
 
 
 def test_write_setup_files_the_tyre_setting_under_the_files_name():
+    # The game's ranges call it COMPOUND, a setup.ini's TYRES; either
+    # spelling is checked against either.
+    file_ranges = {"TYRES": (0, 2, 1)}
+    for asked, ranges in (("COMPOUND", RANGES), ("TYRES", RANGES),
+                          ("COMPOUND", file_ranges), ("TYRES", file_ranges)):
+        with tempfile.TemporaryDirectory() as d:
+            docs = Path(d)
+            (docs / "setups" / CAR / TRACK).mkdir(parents=True)
+            r = setups.write_setup(docs, docs / "ranges", CAR, TRACK, "t",
+                                   {asked: 2}, game_ranges=ranges)
+            text = (docs / "setups" / CAR / TRACK / "t.ini").read_text()
+        assert r["written"] == {"TYRES": 2}, (asked, ranges, r)
+        assert "[TYRES]\nVALUE=2" in text and "[COMPOUND]" not in text, text
+
+
+def test_both_spellings_of_the_tyre_setting_are_refused():
     with tempfile.TemporaryDirectory() as d:
         docs = Path(d)
         (docs / "setups" / CAR / TRACK).mkdir(parents=True)
-        r = setups.write_setup(docs, docs / "ranges", CAR, TRACK, "t",
-                               {"COMPOUND": 2}, game_ranges=RANGES)
-        text = (docs / "setups" / CAR / TRACK / "t.ini").read_text()
-    assert r["written"] == {"TYRES": 2}, r
-    assert "[TYRES]\nVALUE=2" in text and "[COMPOUND]" not in text, text
+        try:
+            setups.write_setup(docs, docs / "ranges", CAR, TRACK, "t",
+                               {"COMPOUND": 2, "TYRES": 1},
+                               game_ranges=RANGES)
+        except ValueError as e:
+            assert "one setting" in str(e), e
+        else:
+            raise AssertionError("both spellings were accepted")
+        assert _files(docs) == [], _files(docs)
+
+
+def test_a_live_compound_identifies_the_file_with_that_tyre():
+    with tempfile.TemporaryDirectory() as d:
+        docs = Path(d)
+        folder = docs / "setups" / CAR / TRACK
+        folder.mkdir(parents=True)
+        for name, tyre in (("soft", 0), ("hard", 2)):
+            (folder / f"{name}.ini").write_text(
+                f"[FUEL]\nVALUE=30\n[TYRES]\nVALUE={tyre}\n")
+        r = setups.identify_setup(docs, CAR, TRACK,
+                                  {"FUEL": 30, "COMPOUND": 2})
+    assert r["match"] == "hard", r
 
 
 if __name__ == "__main__":

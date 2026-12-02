@@ -301,8 +301,11 @@ _bridge.start()
 
 # The lap simulator's page and data, on a loopback port of its own. A test
 # harness that binds the bridge to a free port (0) gets the same here.
-LAPSEER_PORT = int(config.env(
-    "LAPSEER_PORT", "0" if config.env("BRIDGE_PORT") == "0" else "9668"))
+try:
+    LAPSEER_PORT = int(config.env(
+        "LAPSEER_PORT", "0" if config.env("BRIDGE_PORT") == "0" else "9668"))
+except ValueError:      # a typo must not stop the MCP server starting
+    LAPSEER_PORT = 9668
 
 
 def _game_car() -> str | None:
@@ -1034,9 +1037,11 @@ def session_check() -> str:
     out["app"] = _app_link()
     holder = out["app"].get("port_holder") or {}
     if holder.get("orphaned"):
+        stop = holder.get("how_to_stop")
         to_do.append("an orphaned telemetrist holds the bridge port, so the "
-                     "in-game app talks to nobody: ask the driver, then run "
-                     f"{holder.get('how_to_stop')} and restart_server")
+                     "in-game app talks to nobody: ask the driver, then "
+                     + (f"run {stop} and restart_server" if stop else
+                        "restart Windows, since the OS will not name it"))
     if (not out["app"]["connected"] and not _bridge.error
             and "app" in sims.capabilities(sim).values()):
         to_do.append("the in-game app is not connected: no opponents, "
@@ -1089,10 +1094,10 @@ def list_rivals(session_id: int | None = None,
                 limit: Annotated[int, Field(ge=1, le=200)] = 20) -> str:
     """Opponents in a session, in best-lap order.
 
-    Best laps are timed off each car's trace; never quote
-    `server_best_lap_ms`. Each best lap's `traffic`: "solo", "towed" (a car
-    within 60 m ahead for 10%+ of it), "pushed" (behind) or both, and
-    `near` ("you": the driver). Needs the in-game app."""
+    Times come from each car's trace unless `lap_time_source` is
+    "server"; never quote `server_best_lap_ms`. `traffic`: "solo", or
+    "towed"/"pushed" by a car within 60 m ahead/behind for 10%+ of a
+    lap; `near` names it ("you": the driver)."""
     sid = _active_session(session_id)
     if sid is None:
         return _j({"error": "no active session; pass session_id explicitly"})

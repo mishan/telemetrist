@@ -1007,7 +1007,7 @@
    "openWorldHint": false,
    "readOnlyHint": true
   },
-  "description": "Opponents in a session, in best-lap order.\n\nBest laps are timed off each car's trace; never quote\n`server_best_lap_ms`. Each best lap's `traffic`: \"solo\", \"towed\" (a car\nwithin 60 m ahead for 10%+ of it), \"pushed\" (behind) or both, and\n`near` (\"you\": the driver). Needs the in-game app.",
+  "description": "Opponents in a session, in best-lap order.\n\nTimes come from each car's trace unless `lap_time_source` is\n\"server\"; never quote `server_best_lap_ms`. `traffic`: \"solo\", or\n\"towed\"/\"pushed\" by a car within 60 m ahead/behind for 10%+ of a\nlap; `near` names it (\"you\": the driver).",
   "inputSchema": {
    "properties": {
     "limit": {

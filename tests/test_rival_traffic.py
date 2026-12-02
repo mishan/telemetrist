@@ -91,10 +91,11 @@ def test_ten_hz_samples_out_of_step_still_place_the_gap():
 
 # --- from the database ------------------------------------------------------
 
-def _batch(conn, sid, cars):
+def _batch(conn, sid, cars, name=None):
     """One posted batch: every car's trace on one sim clock.
 
     cars: {car_index: start spline}. Lap counters advance at the line.
+    name: every driver's name, instead of R<car_index>.
     """
     samples, drivers = [], []
     for car, start in cars.items():
@@ -107,7 +108,8 @@ def _batch(conn, sid, cars):
                             "speed_kmh": SPEED, "gas": 1.0, "brake": 0.0,
                             "t_ms": int(t * 1000)})
         drivers.append({"car_index": car, "lap_count": lap,
-                        "driver_name": f"R{car}", "car_model": "volvo",
+                        "driver_name": name or f"R{car}",
+                        "car_model": "volvo",
                         "best_lap_ms": None, "last_lap_ms": None})
     db.store_rival_batch(conn, sid, drivers, samples)
 
@@ -129,6 +131,23 @@ def test_rivals_running_nose_to_tail_tow_each_other():
     assert abs(back["ahead_m"] - 25) <= 1, back
     assert alone["verdict"] == "solo", alone
     assert sorted(alone["checked"]) == ["R5", "R6"], alone
+
+
+def test_drivers_of_one_name_are_still_separate_cars():
+    with tempfile.TemporaryDirectory() as d:
+        conn = db.connect(Path(d) / "t.db")
+        try:
+            sid = make_session(conn)
+            # As in the test above, under one name: a shared trace would
+            # mix R6, 25 m behind, with R7, half a lap away.
+            _batch(conn, sid, {5: 0.5, 6: 0.5 - 25.0 / LENGTH, 7: 0.0},
+                   name="Sam")
+            front = db.rival_lap_traffic(conn, sid, 5, 1, LENGTH)
+        finally:
+            conn.close()
+    assert front["verdict"] == "pushed", front
+    assert abs(front["behind_m"] - 25) <= 1, front
+    assert front["checked"] == ["Sam", "Sam"], front
 
 
 # Columns after speed, gas and brake in a short stored sample.
