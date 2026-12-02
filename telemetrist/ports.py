@@ -65,7 +65,9 @@ def _is_telemetrist(status: dict | None) -> bool:
 
 def pid_alive(pid: int | None) -> bool | None:
     """Whether a process is running; None when it cannot be told."""
-    if not isinstance(pid, int) or pid <= 0:
+    # Past 2**31 is no PID: POSIX raises on it, and Windows would truncate
+    # it to some other process's.
+    if not isinstance(pid, int) or not 0 < pid < 2 ** 31:
         return None
     if sys.platform == "win32":
         import ctypes
@@ -96,7 +98,7 @@ def pid_alive(pid: int | None) -> bool | None:
         return False
     except PermissionError:
         return True
-    except (OSError, OverflowError):     # Overflow: not a pid_t at all
+    except OSError:
         return None
     return True
 
@@ -135,7 +137,9 @@ def os_listener_pid(port: int) -> int | None:
 
 
 def process_name(pid: int | None) -> str | None:
-    if not isinstance(pid, int) or pid <= 0:
+    # Past 2**31 is no PID: POSIX raises on it, and Windows would truncate
+    # it to some other process's.
+    if not isinstance(pid, int) or not 0 < pid < 2 ** 31:
         return None
     if sys.platform == "win32":
         out = _run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"])
