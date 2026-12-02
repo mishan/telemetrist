@@ -117,7 +117,7 @@ def test_hello_names_the_api_and_the_server_process():
     _with_server(t)
 
 
-def test_the_port_check_recognises_the_lap_sim_port_as_telemetrist():
+def test_the_port_check_recognizes_the_lap_sim_port_as_telemetrist():
     def t(srv, docs):
         h = ports.holder(srv.port)
         assert h["telemetrist"] is True and h["pid"] == os.getpid(), h
@@ -315,10 +315,10 @@ def test_names_that_could_walk_out_of_the_content_folders_are_refused():
     _with_server(t)
 
 
-def test_the_page_is_a_plain_note_until_it_is_downloaded():
+def test_the_page_is_a_plain_note_until_it_is_installed():
     def t(srv, docs):
         code, page, hdr = _req(srv.port, "GET", "/lapsim/")
-        assert code == 200 and b"not been downloaded" in page, page
+        assert code == 200 and b"not installed" in page, page
         assert hdr["cache-control"] == "no-cache", hdr
         assert hdr["content-security-policy"] == lapsim.CSP
     _with_server(t)

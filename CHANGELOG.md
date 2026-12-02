@@ -9,8 +9,8 @@ and the setup files may still change between minor versions.
 
 ### Added
 
-- The lap simulator's port: 127.0.0.1:9668 serves the lap sim page and
-  the data it needs (installed cars and tracks, a car's data files, a
+- The lap simulator's port: 127.0.0.1:9668 serves the data the lap sim
+  page needs (installed cars and tracks, a car's data files, a
   layout's racing line, legal setup ranges, saved setups), and saves a
   setup through the same checks as `write_setup`, never over an existing
   name. It answers only its own paths, only requests naming it in Host,

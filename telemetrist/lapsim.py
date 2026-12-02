@@ -60,8 +60,7 @@ PLACEHOLDER = (
     "<!doctype html><meta charset=utf-8><meta name=color-scheme "
     "content='dark light'><title>Lap sim</title><body style='font:15px "
     "system-ui;padding:24px;max-width:40em'><h1>Lap sim</h1><p>The lap "
-    "simulator page has not been downloaded yet. telemetrist fetches it in "
-    "the background; try again in a minute. The data it needs is already "
+    "simulator page is not installed yet. The data it needs is already "
     "being served here.</p>")
 
 

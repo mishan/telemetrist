@@ -63,7 +63,7 @@ def test_a_car_either_side_reads_as_both():
     assert t["near"] == ["R2", "R3"], t
 
 
-def test_a_car_a_kilometre_away_leaves_the_lap_solo():
+def test_a_car_a_kilometer_away_leaves_the_lap_solo():
     me = _trace(0.0)
     far = _trace(1000.0 / LENGTH)
     t = analysis.lap_traffic(me, {"R2": far}, LENGTH)
