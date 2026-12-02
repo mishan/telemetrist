@@ -268,6 +268,35 @@ def test_an_existing_setup_is_not_replaced_without_being_asked():
         print("  refused, and suggested claude_v2")
 
 
+def test_a_write_cut_short_leaves_no_setup_under_the_name():
+    """A restart mid-save must not leave a partial file that then blocks
+    a retry under the same name, or loads as half a setup."""
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        rng = _ranges(d, "carx", KUNOS_STYLE)
+        docs = d / "docs"
+        docs.mkdir()
+        real = setups.configparser.ConfigParser.write
+
+        def cut_short(self, f, *a, **kw):
+            f.write("[PRESSURE_LF]\n")
+            raise KeyboardInterrupt
+        setups.configparser.ConfigParser.write = cut_short
+        try:
+            setups.write_setup(docs, rng, car="carx", track="mugello",
+                               name="v1", values={"PRESSURE_LF": 26})
+            raise AssertionError("expected the write to be cut short")
+        except KeyboardInterrupt:
+            pass
+        finally:
+            setups.configparser.ConfigParser.write = real
+        assert not any((docs / "setups").rglob("*.*")), \
+            list((docs / "setups").rglob("*"))
+        r = setups.write_setup(docs, rng, car="carx", track="mugello",
+                               name="v1", values={"PRESSURE_LF": 26})
+        assert "VALUE=26" in Path(r["path"]).read_text()
+
+
 def test_overwrite_backs_the_old_setup_up_first():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)

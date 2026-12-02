@@ -169,7 +169,9 @@ def car_files(car_dir: Path) -> dict[str, bytes]:
 
 
 def saved_setups(docs: Path, car: str, track: str) -> list[str]:
-    d = setups.setup_dir(docs, car, track)
+    # `track` is an installed track's folder, so only that folder: a
+    # loose match could land on another track's.
+    d = setups.setup_dir(docs, car, track, loose=False)
     if d is None:
         return []
     paths = [p for p in d.glob("*.ini") if p.is_file()]
@@ -330,7 +332,7 @@ class LapseerServer:
                 base_name,
                 game_ranges=ranges,
                 display=self._db(db.setup_display, car),
-                overwrite=False, allow_unclamped=False)
+                overwrite=False, allow_unclamped=False, loose=False)
         except setups.SetupExistsError:
             return 409, {"error": f"A setup called '{name}' already exists "
                                   "for this car and track. Nothing was "

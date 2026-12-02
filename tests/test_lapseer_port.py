@@ -207,16 +207,22 @@ def test_a_save_of_a_number_json_cannot_carry_is_refused():
     _with_server(t)
 
 
-def test_setups_are_listed_from_the_folder_a_save_writes_to():
+def test_another_tracks_folder_is_neither_listed_nor_written_to():
     def t(srv, docs):
-        # Only a layout folder for the track: write_setup files a setup
-        # there, so the list must show it.
+        # No folder of the track's own; another track's name starts with it.
         (docs / "setups" / CAR / TRACK).rmdir()
-        layout = docs / "setups" / CAR / f"{TRACK}_full"
-        layout.mkdir()
-        (layout / "mine.ini").write_text("[FUEL]\nVALUE=10\n")
+        other = docs / "setups" / CAR / f"{TRACK}_1966"
+        other.mkdir()
+        (other / "mine.ini").write_text("[FUEL]\nVALUE=10\n")
         _, s, _ = _req(srv.port, "GET", f"/lapseer/v1/setups/{CAR}/{TRACK}")
-        assert s["setups"] == ["mine"], s
+        assert s["setups"] == [], s
+        code, r, _ = _req(srv.port, "POST", "/lapseer/v1/setup", {
+            "car": CAR, "track": TRACK, "name": "mine",
+            "values": {"FRONT_BIAS": 60, "FUEL": 20, "TYRES": 1}})
+        assert code == 201, r
+        assert (docs / "setups" / CAR / TRACK / "mine.ini").is_file(), r
+        assert sorted(p.name for p in other.iterdir()) == ["mine.ini"]
+        assert (other / "mine.ini").read_text() == "[FUEL]\nVALUE=10\n"
     _with_server(t)
 
 
