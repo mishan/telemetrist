@@ -324,6 +324,45 @@ def test_the_page_is_a_plain_note_until_it_is_downloaded():
     _with_server(t)
 
 
+def test_the_pages_own_body_saves_on_a_base_setup():
+    """What the page sends, from ac-lapsim's fileValues: gears in the
+    files' numbering, the final drive and gear set as list indexes, bias,
+    wing and fuel -- the Volvo at Daytona's run, on a base setup."""
+    def t(srv, docs):
+        conn = db.connect(srv._db_path)
+        for name, lo, hi in (("INTERNAL_GEAR_7", 0, 13),
+                             ("FINAL_RATIO", 0, 11), ("GEARSET", 0, 3),
+                             ("WING_1", 0, 10)):
+            conn.execute(
+                "INSERT INTO setup_ranges (car, name, label, min_value,"
+                " max_value, step, display_multiplier, units, read_only,"
+                " updated_at) VALUES (?,?,?,?,?,1,1,'',0,0)",
+                (CAR, name, name, lo, hi))
+        conn.commit()
+        conn.close()
+        d = docs / "setups" / CAR / TRACK
+        (d / "v8.ini").write_text("".join(
+            f"[{k}]\nVALUE={v}\n" for k, v in (
+                ("FRONT_BIAS", 77), ("FUEL", 23), ("TYRES", 1),
+                ("INTERNAL_GEAR_7", 13), ("FINAL_RATIO", 10),
+                ("ARB_FRONT", 32600))))
+        code, r, _ = _req(srv.port, "POST", "/lapsim/v1/setup", {
+            "car": CAR, "track": TRACK, "name": "lapsim_daytona",
+            "base": "v8", "values": {"INTERNAL_GEAR_7": 12,
+                                     "FINAL_RATIO": 11, "FRONT_BIAS": 78,
+                                     "FUEL": 34, "GEARSET": 2,
+                                     "WING_1": 4}})
+        assert code == 201, r
+        assert r["clamped"] == {} and r["unknown_sections"] == [], r
+        got = setups.read_setup(docs, CAR, TRACK, "lapsim_daytona")
+        assert got["INTERNAL_GEAR_7"] == 12 and got["FINAL_RATIO"] == 11, got
+        assert got["FRONT_BIAS"] == 78 and got["FUEL"] == 34, got
+        assert got["GEARSET"] == 2 and got["WING_1"] == 4, got
+        # The base's settings the page did not set are kept, untouched.
+        assert got["ARB_FRONT"] == 32600 and got["TYRES"] == 1, got
+    _with_server(t)
+
+
 def test_write_setup_files_the_tyre_setting_under_the_files_name():
     with tempfile.TemporaryDirectory() as d:
         docs = Path(d)
