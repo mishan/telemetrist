@@ -20,6 +20,12 @@ and the setup files may still change between minor versions.
 
 ### Fixed
 
+- When the bridge port is taken, telemetrist now says who holds it instead
+  of guessing "an orphaned server": another chat's live server (normal), a
+  telemetrist whose client is gone (with the command to stop it, and a
+  `session_check` to-do), an older telemetrist, or another program. It
+  asks the holder first, since Windows can report the owner as PID 0;
+  `/status` now names the server's process and its parent for this.
 - Cars that number their gears from first gear had every gear filed one
   off from their setup files: a loaded setup matched none of its files,
   `write_setup` refused top gear, and first gear was limited to second

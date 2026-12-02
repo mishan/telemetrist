@@ -37,6 +37,7 @@ import hmac
 import html
 import json
 import math
+import os
 import secrets
 import socket
 import sys
@@ -45,7 +46,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import db, line_map
+from . import db, line_map, ports
 from .text import untrusted
 
 
@@ -286,6 +287,12 @@ class Bridge:
         self._lan = lan
         self._lan_server: ThreadingHTTPServer | None = None
         self.lan_error: str | None = None
+        # Who holds the port when it cannot be bound (ports.holder), found
+        # off the starting thread: asking the holder can take a second.
+        self._holder: dict | None = None
+        self._holder_known = threading.Event()
+        # The server's version, for /status to name; set by the server.
+        self.version: str | None = None
 
     # -- session resolution ---------------------------------------------
 
@@ -570,7 +577,8 @@ class Bridge:
                     return self._send(404, {"error": "unknown path"})
                 bridge.app_seen_at = time.monotonic()
                 self._send(200, {**bridge.status_snapshot(),
-                                 "message": bridge.get_message()})
+                                 "message": bridge.get_message(),
+                                 "server": bridge.identity()})
 
             def do_POST(self):
                 # The Lua app has no way to surface a dropped connection, so
@@ -916,6 +924,7 @@ class Bridge:
 
         self._handler_cls = Handler
         if self._try_bind():
+            self._holder_known.set()
             return
         # Binding failed. A socket left in TIME_WAIT by the previous server
         # process blocks us too, and clears on its own within a few minutes,
@@ -927,6 +936,8 @@ class Bridge:
             self._server = _ExclusiveHTTPServer(("127.0.0.1", self._port),
                                                 self._handler_cls)
         except OSError as e:
+            if self._holder is not None:
+                return False          # already said who holds it
             self.error = (
                 f"bridge failed to bind port {self._port}: {e}"
                 " -- retrying. If this persists for more than a few minutes"
@@ -975,20 +986,41 @@ class Bridge:
                 else DASH_LAN_PORT)
         return f"http://{_lan_address()}:{port}/{token}/dash"
 
+    def identity(self) -> dict:
+        """Which process this is, for /status: what lets another instance
+        that cannot bind the port tell a live chat's server holding it from
+        an orphaned one (ports.holder)."""
+        return {"pid": os.getpid(), "parent_pid": os.getppid(),
+                "version": self.version}
+
+    def port_holder(self, wait: float = 0.0) -> dict | None:
+        """ports.holder for the port this bridge could not bind, or None
+        when it holds the port itself. wait: seconds to allow the first
+        look, which runs in the background, to finish."""
+        self._holder_known.wait(wait)
+        return self._holder
+
+    def _find_holder(self):
+        self._holder = ports.holder(self._port)
+        self.error = (f"bridge failed to bind port {self._port}. "
+                      f"{self._holder['summary']} Retrying.")
+        self._holder_known.set()
+
     def _retry_bind(self):
+        self._find_holder()
         deadline = time.monotonic() + BIND_RETRY_SECONDS
         while not self._bind_stop.is_set():
             if self._bind_stop.wait(BIND_RETRY_INTERVAL):
                 return
             if self._try_bind():
+                self._holder = None
                 return
             if time.monotonic() > deadline:
+                self._holder = ports.holder(self._port)
                 self.error = (
                     f"bridge could not bind port {self._port} after"
-                    f" {BIND_RETRY_SECONDS:.0f}s. Another process is holding"
-                    f" it -- almost certainly an orphaned server from an"
-                    f" earlier run. Find it with:  Get-NetTCPConnection"
-                    f" -LocalPort {self._port} -State Listen")
+                    f" {BIND_RETRY_SECONDS:.0f}s. "
+                    f"{self._holder['summary']}")
                 return
 
     @property

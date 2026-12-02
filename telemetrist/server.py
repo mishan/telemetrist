@@ -296,6 +296,7 @@ from .bridge import Bridge  # noqa: E402
 BRIDGE_PORT = int(config.env("BRIDGE_PORT", "9666"))
 _bridge = Bridge(DB_PATH, _collector, BRIDGE_PORT,
                  lan=config.env("DASH_LAN", "") == "1")
+_bridge.version = _version()
 _bridge.start()
 
 # Start recording the moment the server exists, rather than waiting to be
@@ -913,6 +914,11 @@ def _app_link() -> dict:
             "this instance does not hold the bridge port. With another chat "
             "open, its server holds it: the app's data still arrives, but "
             "a message sent from here does not reach the driver.")
+        h = _bridge.port_holder()
+        if h:
+            out["port_holder"] = {k: h[k] for k in (
+                "pid", "process", "telemetrist", "orphaned", "how_to_stop")
+                if h[k] is not None}
     return out
 
 
@@ -1008,6 +1014,11 @@ def session_check() -> str:
                 "laps_captured": captured}
 
     out["app"] = _app_link()
+    holder = out["app"].get("port_holder") or {}
+    if holder.get("orphaned"):
+        to_do.append("an orphaned telemetrist holds the bridge port, so the "
+                     "in-game app talks to nobody: ask the driver, then run "
+                     f"{holder.get('how_to_stop')} and restart_server")
     if (not out["app"]["connected"] and not _bridge.error
             and "app" in sims.capabilities(sim).values()):
         to_do.append("the in-game app is not connected: no opponents, "
