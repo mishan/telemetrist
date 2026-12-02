@@ -861,6 +861,18 @@ def free_name_for(ac_docs_dir: Path, car: str, track: str,
     return _free_name(d, name) if d else None
 
 
+# Setting names the game reports under one name and setup files store
+# under another. COMPOUND is the setup screen's tyre spinner; the file
+# section is [TYRES], and a [COMPOUND] section in a file is ignored.
+FILE_SECTIONS = {"COMPOUND": "TYRES"}
+GAME_SECTIONS = {v: k for k, v in FILE_SECTIONS.items()}
+
+
+def file_section(name: str) -> str:
+    """The setup file's section for a setting the game names `name`."""
+    return FILE_SECTIONS.get(name, name)
+
+
 def write_setup(ac_docs_dir: Path, ranges_dir: Path, car: str, track: str,
                 name: str, values: dict, base_setup: str | None = None,
                 game_ranges: dict | None = None,
@@ -956,16 +968,21 @@ def write_setup(ac_docs_dir: Path, ranges_dir: Path, car: str, track: str,
               "ranges_available": ranges is not None,
               "ranges_source": ranges_source}
 
-    for section, value in values.items():
+    for asked, value in values.items():
         if not isinstance(value, (int, float)):
-            report["unknown_sections"].append(section)
+            report["unknown_sections"].append(asked)
             continue
+        # The game and the file name the tyre setting differently; check it
+        # against the game's range, write it under the file's name.
+        section = file_section(asked)
+        checked = (asked if ranges is None or asked in ranges
+                   else GAME_SECTIONS.get(asked, asked))
         if ranges is not None:
-            if section not in ranges:
+            if checked not in ranges:
                 # Not in the car's setup.ini: AC would silently ignore it.
-                report["unknown_sections"].append(section)
+                report["unknown_sections"].append(asked)
                 continue
-            lo, hi, step = ranges[section]
+            lo, hi, step = ranges[checked]
             # Snap to a value the setup screen can actually reach, which is
             # not the same as a grid anchored at the minimum -- see
             # legal_values for why the car has two offset ladders.
@@ -976,7 +993,8 @@ def write_setup(ac_docs_dir: Path, ranges_dir: Path, car: str, track: str,
             value = clamped
         merged[section] = value
         report["written"][section] = value
-        shown = _displays_as(value, (display or {}).get(section))
+        shown = _displays_as(value, (display or {}).get(checked)
+                             or (display or {}).get(section))
         if shown:
             report.setdefault("displays_as", {})[section] = shown
             if shown.get("source") == "unknown":

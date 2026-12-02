@@ -22,10 +22,11 @@ import urllib.request
 ASK_TIMEOUT_S = 1.0
 
 
-def _ask(port: int, timeout: float) -> tuple[bool, dict | None]:
-    """(something answered, its /status JSON if it gave one)."""
+def _ask(port: int, timeout: float,
+         path: str = "/status") -> tuple[bool, dict | None]:
+    """(something answered, its JSON at `path` if it gave one)."""
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/status",
+        f"http://127.0.0.1:{port}{path}",
         headers={"Host": f"127.0.0.1:{port}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -42,8 +43,10 @@ def _ask(port: int, timeout: float) -> tuple[bool, dict | None]:
 
 
 def _is_telemetrist(status: dict | None) -> bool:
-    # Every telemetrist's /status has carried these two, since the first.
-    return bool(status) and "running" in status and "status" in status
+    # Every telemetrist's /status has carried these two, since the first;
+    # the lap sim port's hello carries its api and server instead.
+    return bool(status) and (("running" in status and "status" in status)
+                             or ("api" in status and "server" in status))
 
 
 def pid_alive(pid: int | None) -> bool | None:
@@ -143,6 +146,11 @@ def holder(port: int, timeout: float = ASK_TIMEOUT_S) -> dict:
     would break that chat.
     """
     answers, status = _ask(port, timeout)
+    if answers and not _is_telemetrist(status):
+        # The lap sim's port answers its hello, not /status.
+        _, hello = _ask(port, timeout, "/lapsim/v1/hello")
+        if _is_telemetrist(hello):
+            status = hello
     tm = _is_telemetrist(status) if answers else False
     me = (status or {}).get("server") if tm else None
     me = me if isinstance(me, dict) else {}
