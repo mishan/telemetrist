@@ -95,6 +95,16 @@ def test_an_older_telemetrist_that_does_not_name_itself_is_still_known():
     assert "older" in h["summary"].lower(), h
 
 
+def test_a_parent_pid_no_os_can_hold_is_unknown_not_a_crash():
+    srv, port = _serve(_status(os.getpid(), 2 ** 70))
+    try:
+        h = ports.holder(port)
+    finally:
+        srv.shutdown()
+    assert h["telemetrist"] is True and h["parent_alive"] is None, h
+    assert h["orphaned"] is None, h
+
+
 def test_another_program_on_the_port_is_not_taken_for_telemetrist():
     srv, port = _serve(None)
     try:
@@ -121,15 +131,25 @@ def test_a_listener_that_does_not_speak_http_is_still_described():
     port = srv.getsockname()[1]
 
     def greet():
-        c, _ = srv.accept()
-        c.sendall(b"SSH-2.0-not-http\r\n")
-        c.close()
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            c.sendall(b"SSH-2.0-not-http\r\n")
+            c.close()
     threading.Thread(target=greet, daemon=True).start()
+    real = ports.os_listener_pid
     try:
-        h = ports.holder(port)
+        # With and without an OS that names the listener (no lsof).
+        for lookup in (real, lambda port: None):
+            ports.os_listener_pid = lookup
+            h = ports.holder(port)
+            assert h["telemetrist"] is False, h
+            assert "did not answer" in h["summary"], h
     finally:
+        ports.os_listener_pid = real
         srv.close()
-    assert h["telemetrist"] is False and h["summary"], h
 
 
 def test_a_port_check_does_not_count_as_the_app_checking_in():

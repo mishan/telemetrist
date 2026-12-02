@@ -222,5 +222,13 @@ def test_list_rivals_says_whether_each_best_lap_was_alone():
     assert by_car[5]["best_captured_laps"][0]["traffic"]["verdict"]         == "pushed", by_car[5]
 
 
+def test_an_untimed_row_in_a_timed_batch_is_not_given_the_batch_clock():
+    timed = {"created_at": 100.0, "t_ms": 5000}
+    untimed = {"created_at": 100.0, "t_ms": None}
+    alone = {"created_at": 101.0, "t_ms": None}
+    got = analysis.rival_wall_times([timed, untimed, alone])
+    assert got == [(100.0, timed), (101.0, alone)], got
+
+
 if __name__ == "__main__":
     sys.exit(1 if run_module(globals()) else 0)

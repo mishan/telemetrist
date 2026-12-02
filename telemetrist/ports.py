@@ -15,6 +15,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import urllib.error
@@ -44,6 +45,15 @@ def _ask(port: int, timeout: float,
     except ValueError:
         return True, None
     return True, data if isinstance(data, dict) else None
+
+
+def _connects(port: int, timeout: float) -> bool:
+    # Something holds the port even when the OS will not say what.
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout).close()
+    except OSError:
+        return False
+    return True
 
 
 def _is_telemetrist(status: dict | None) -> bool:
@@ -86,7 +96,7 @@ def pid_alive(pid: int | None) -> bool | None:
         return False
     except PermissionError:
         return True
-    except OSError:
+    except (OSError, OverflowError):     # Overflow: not a pid_t at all
         return None
     return True
 
@@ -200,7 +210,7 @@ def holder(port: int, timeout: float = ASK_TIMEOUT_S) -> dict:
         out["summary"] = (
             f"Port {port} is held by a program that is not telemetrist, "
             f"{who}. Close it, or give telemetrist another port.")
-    elif pid:
+    elif pid or _connects(port, timeout):
         out["summary"] = (
             f"Port {port} is held by {who}, which did not answer over HTTP "
             f"within {timeout:g} s.")

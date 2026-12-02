@@ -1086,7 +1086,8 @@ def _rival_clock(rivals: list[dict]) -> list[tuple]:
 
 def rival_wall_times(rivals: list[dict]) -> list[tuple[float, dict]]:
     """(wall clock, row) for opponent rows, by the batch rule _rival_clock
-    describes: the newest row of a batch was taken at its created_at."""
+    describes: the newest row of a batch was taken at its created_at. A row
+    without t_ms in a batch with times is left out."""
     by_batch: dict[float, list[dict]] = {}
     for r in rivals:
         by_batch.setdefault(r["created_at"], []).append(r)
@@ -1097,7 +1098,9 @@ def rival_wall_times(rivals: list[dict]) -> list[tuple[float, dict]]:
         newest = max(clocks) if clocks else None
         for r in rows:
             t = created
-            if newest is not None and isinstance(r.get("t_ms"), (int, float)):
+            if newest is not None:
+                if not isinstance(r.get("t_ms"), (int, float)):
+                    continue    # the batch clock is a second off for it
                 t = created - (newest - r["t_ms"]) / 1000.0
             out.append((t, r))
     return out

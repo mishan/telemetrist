@@ -293,8 +293,13 @@ class LapseerServer:
             return self._save(car, track, name, base, values)
 
     def _save(self, car, track, name, base, values) -> tuple[int, dict]:
-        # Read once: the completeness check and the write must use one set.
-        game_ranges = self._db(db.setup_ranges, car)
+        # Resolved once: the completeness check and the write must use one
+        # set.
+        try:
+            ranges, _ = setups.resolve_ranges(
+                self._ranges_dir, car, self._db(db.setup_ranges, car))
+        except setups.SetupParseError:
+            ranges = None       # write_setup refuses it, and says why
         existing = saved_setups(self._docs, car, track)
         if name.lower() in {n.lower() for n in existing}:
             return 409, {"error": f"A setup called '{name}' already exists "
@@ -311,11 +316,6 @@ class LapseerServer:
             # A setup file without a setting leaves whatever the car had
             # loaded before it, not the default (tested in AC): a partial
             # file is a different car each time it is loaded.
-            try:
-                ranges, _ = setups.resolve_ranges(self._ranges_dir, car,
-                                                  game_ranges)
-            except setups.SetupParseError:
-                ranges = None       # write_setup refuses it, and says why
             missing = sorted(k for k in ranges or ()
                              if k not in values
                              and setups.SETTING_ALIASES.get(k) not in values)
@@ -328,7 +328,7 @@ class LapseerServer:
             report = setups.write_setup(
                 self._docs, self._ranges_dir, car, track, name, values,
                 base_name,
-                game_ranges=game_ranges,
+                game_ranges=ranges,
                 display=self._db(db.setup_display, car),
                 overwrite=False, allow_unclamped=False)
         except setups.SetupExistsError:
