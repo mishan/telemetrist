@@ -300,9 +300,11 @@ class LapseerServer:
             return 409, {"error": f"A setup called '{name}' already exists "
                                   "for this car and track. Choose another "
                                   "name; nothing was written."}
+        # The saved setup's own name, never the request's: only names read
+        # from the folder reach a path.
+        base_name = next((n for n in existing if n == base), None)
         if base is not None:
-            base = next((n for n in existing if n == base), None)
-            if base is None:
+            if base_name is None:
                 return 404, {"error": "The base setup was not found for "
                                       "this car and track."}
         else:
@@ -324,7 +326,8 @@ class LapseerServer:
                                       + ", ".join(missing) + "."}
         try:
             report = setups.write_setup(
-                self._docs, self._ranges_dir, car, track, name, values, base,
+                self._docs, self._ranges_dir, car, track, name, values,
+                base_name,
                 game_ranges=game_ranges,
                 display=self._db(db.setup_display, car),
                 overwrite=False, allow_unclamped=False)
