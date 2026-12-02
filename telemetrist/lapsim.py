@@ -1,14 +1,14 @@
 """The lap simulator's own loopback port: its page and the data it needs.
 
-ac-lapsim runs in the browser. It needs a car's data files and a track
-layout's racing line from the Assetto Corsa install, which a page cannot
-read on its own, and it saves a setup, which has to go through the same
-checks as every other setup telemetrist writes. This serves both, on
-127.0.0.1 only, on a port of its own (9668 by default) so nothing here
-shares a listener with the in-game app's bridge.
+LapSeer, the lap simulator, runs in the browser. It needs a car's data
+files and a track layout's racing line from the Assetto Corsa install,
+which a page cannot read on its own, and it saves a setup, which has to
+go through the same checks as every other setup telemetrist writes.
+This serves both, on 127.0.0.1 only, on a port of its own (9668 by
+default) so nothing here shares a listener with the in-game app's bridge.
 
     GET  /lapsim/                     the page (or a note that it is not
-                                      downloaded yet)
+                                      installed yet)
     GET  /lapsim/v1/hello             api version, features, this server
     GET  /lapsim/v1/cars              installed cars
     GET  /lapsim/v1/tracks            installed tracks and their layouts
@@ -58,8 +58,8 @@ _KEY = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 
 PLACEHOLDER = (
     "<!doctype html><meta charset=utf-8><meta name=color-scheme "
-    "content='dark light'><title>Lap sim</title><body style='font:15px "
-    "system-ui;padding:24px;max-width:40em'><h1>Lap sim</h1><p>The lap "
+    "content='dark light'><title>LapSeer</title><body style='font:15px "
+    "system-ui;padding:24px;max-width:40em'><h1>LapSeer</h1><p>The lap "
     "simulator page is not installed yet. The data it needs is already "
     "being served here.</p>")
 

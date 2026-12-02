@@ -325,7 +325,7 @@ def test_the_page_is_a_plain_note_until_it_is_installed():
 
 
 def test_the_pages_own_body_saves_on_a_base_setup():
-    """What the page sends, from ac-lapsim's fileValues: gears in the
+    """What the page sends, from LapSeer's fileValues: gears in the
     files' numbering, the final drive and gear set as list indexes, bias,
     wing and fuel -- the Volvo at Daytona's run, on a base setup."""
     def t(srv, docs):
