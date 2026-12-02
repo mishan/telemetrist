@@ -269,10 +269,15 @@ class LapseerServer:
         car, track = body.get("car"), body.get("track")
         name, base = body.get("name"), body.get("base")
         values = body.get("values")
-        if _installed(root, "cars", car) is None:
+        car_dir = _installed(root, "cars", car)
+        if car_dir is None:
             return 404, {"error": "That car is not installed."}
-        if _installed(root, "tracks", track) is None:
+        track_dir = _installed(root, "tracks", track)
+        if track_dir is None:
             return 404, {"error": "That track is not installed."}
+        # From here on, the folder names as read from disk rather than the
+        # request's strings: only those ever reach a path.
+        car, track = car_dir.name, track_dir.name
         if not isinstance(name, str) or not setups._NAME_RE.match(name):
             return 400, {"error": "The name must be 1-61 letters, digits, "
                                   "spaces, hyphens, dots or underscores, "
@@ -296,7 +301,8 @@ class LapseerServer:
                                   "for this car and track. Choose another "
                                   "name; nothing was written."}
         if base is not None:
-            if not isinstance(base, str) or base not in existing:
+            base = next((n for n in existing if n == base), None)
+            if base is None:
                 return 404, {"error": "The base setup was not found for "
                                       "this car and track."}
         else:
@@ -471,12 +477,13 @@ class LapseerServer:
                                      "enabled."})
                     return self._send(200, {"ranges": rows})
                 if len(p) == 3 and p[0] == "setups":
-                    if (_installed(root, "cars", p[1]) is None
-                            or _installed(root, "tracks", p[2]) is None):
+                    car = _installed(root, "cars", p[1])
+                    track = _installed(root, "tracks", p[2])
+                    if car is None or track is None:
                         return self._send(404, {
                             "error": "That car or track is not installed."})
                     return self._send(200, {"setups": saved_setups(
-                        srv._docs, p[1], p[2])})
+                        srv._docs, car.name, track.name)})
                 return self._send(404, {"error": "not found"})
 
             def do_POST(self):
