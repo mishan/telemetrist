@@ -23,6 +23,9 @@ and the setup files may still change between minor versions.
   shows it. With it, `lap_summary(detail="full")` prices every gear and
   final-drive setting in km/h at the limiter, from the gearing one lap
   measured.
+- `list_rivals` says whether each rival's best laps were driven alone or
+  in a tow: "solo", "towed" or "pushed" by a car within 60 m, with the
+  typical gap and who it was, the driver's own car included.
 
 ### Fixed
 

@@ -1087,12 +1087,12 @@ def list_sessions() -> str:
 @_tool("List rivals")
 def list_rivals(session_id: int | None = None,
                 limit: Annotated[int, Field(ge=1, le=200)] = 20) -> str:
-    """Opponents seen in a session, in best-lap order, with how much of their
-    telemetry was captured.
+    """Opponents in a session, in best-lap order.
 
-    Best laps are timed off each car's own trace (`laps_timed_from_trace`);
-    `server_best_lap_ms` lags and repeats -- do not quote it. Needs the
-    in-game app; without it there is no opponent data."""
+    Best laps are timed off each car's trace; never quote
+    `server_best_lap_ms`. Each best lap's `traffic`: "solo", "towed" (a car
+    within 60 m ahead for 10%+ of it), "pushed" (behind) or both, and
+    `near` ("you": the driver). Needs the in-game app."""
     sid = _active_session(session_id)
     if sid is None:
         return _j({"error": "no active session; pass session_id explicitly"})
@@ -1103,6 +1103,7 @@ def list_rivals(session_id: int | None = None,
         return _j({"session_id": sid, "rivals": [],
                    "note": "No opponent data. The in-game app must be "
                            "running and updated to push rival telemetry."})
+    length, _ = _track_length(sid)
     for r in rivals:
         laps = db.well_covered_rival_laps(
             _conn, sid, r["car_index"], traced=r.pop("trace_lap_times", None))
@@ -1113,10 +1114,25 @@ def list_rivals(session_id: int | None = None,
         r["best_captured_laps"] = [
             {"lap_number": l["lap_count"] + 1,
              "lap_time_ms": l["lap_time_ms"],
-             "lap_time_source": l["lap_time_source"], "samples": l["n"]}
+             "lap_time_source": l["lap_time_source"], "samples": l["n"],
+             "traffic": _rival_traffic(sid, r["car_index"], l["lap_count"],
+                                       length)}
             for l in laps[:3]
         ]
     return _j({"session_id": sid, "rivals": rivals})
+
+
+def _rival_traffic(sid: int, car_index: int, lap_count: int,
+                   length: float | None) -> dict | None:
+    """A rival lap's traffic, trimmed for the list: who was near, not every
+    car that was on track."""
+    if not length:
+        return None
+    t = db.rival_lap_traffic(_conn, sid, car_index, lap_count, length)
+    if t is None:
+        return None
+    t["cars_on_track"] = len(t.pop("checked"))
+    return {k: v for k, v in t.items() if v is not None}
 
 
 def _well_covered_rival_laps(sid: int, car_index: int) -> list[dict]:
