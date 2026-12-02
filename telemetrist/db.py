@@ -2489,6 +2489,74 @@ def rival_samples_between(conn, session_id: int, t0: float,
     return [dict(r) for r in rows]
 
 
+# How far either side of a rival lap to fetch the other cars' rows: a batch
+# is stored when it arrives, up to a couple of seconds after its oldest row.
+TRAFFIC_FETCH_MARGIN_S = 5.0
+
+
+def rival_lap_traffic(conn, session_id: int, car_index: int, lap_count: int,
+                      track_m: float) -> dict | None:
+    """Whether a rival's lap was driven alone or near another car.
+
+    Measured against every other opponent and the driver's own recorded
+    laps, on the wall clock: opponent rows by their batch (analysis.
+    rival_wall_times), the driver's samples through their lap's
+    completed_at (analysis._ego_clock). None when the lap has no rows.
+    """
+    first, _ = rival_occupant_since(conn, session_id, car_index)
+    span = conn.execute(
+        "SELECT MIN(created_at), MAX(created_at) FROM rival_samples"
+        " WHERE session_id = ? AND car_index = ? AND lap_count = ?"
+        " AND rowid >= ?",
+        (session_id, car_index, lap_count, first)).fetchone()
+    if span[0] is None:
+        return None
+    t0 = span[0] - TRAFFIC_FETCH_MARGIN_S
+    t1 = span[1] + TRAFFIC_FETCH_MARGIN_S
+    rows = conn.execute(
+        "SELECT rowid, car_index, lap_count, spline, speed_kmh, t_ms,"
+        " created_at FROM rival_samples WHERE session_id = ?"
+        " AND created_at BETWEEN ? AND ?",
+        (session_id, t0, t1))
+    # Keyed by car index, not name: names repeat and are truncated. The
+    # driver is -1, which no car index is.
+    subject, others = [], {}
+    # Teleport rows are dropped only after timing: the newest row of a batch
+    # is its clock, whatever its speed.
+    for t, r in analysis.rival_wall_times([dict(r) for r in rows]):
+        if r["speed_kmh"] >= RIVAL_TELEPORT_KMH:
+            continue
+        if r["car_index"] == car_index:
+            if r["lap_count"] == lap_count and r["rowid"] >= first:
+                subject.append((t, r["spline"]))
+            continue
+        others.setdefault(r["car_index"], []).append((t, r["spline"]))
+    if not subject:
+        return None
+    subject.sort()
+    lo, hi = subject[0][0], subject[-1][0]
+    mine = others.setdefault(-1, [])
+    for lap in conn.execute(
+            "SELECT id, completed_at, lap_time_ms FROM laps"
+            " WHERE session_id = ? AND completed_at >= ?"
+            " AND completed_at - lap_time_ms / 1000.0 <= ?",
+            (session_id, lo, hi)):
+        clock = analysis._ego_clock(dict(lap))
+        if clock is None:
+            continue
+        mine.extend((clock(s["t_ms"]), s["norm_pos"]) for s in conn.execute(
+            "SELECT t_ms, norm_pos FROM samples WHERE lap_id = ?"
+            " ORDER BY t_ms", (lap["id"],)))
+    if not mine:
+        del others[-1]
+    out = analysis.lap_traffic(subject, others, track_m)
+    names = rival_names(conn, session_id)
+    for k in ("near", "checked"):
+        out[k] = sorted("you" if i == -1 else names.get(i) or f"car {i}"
+                        for i in out[k])
+    return out
+
+
 def rival_names(conn, session_id: int) -> dict[int, str]:
     """car_index -> driver name, for everyone seen in the session."""
     rows = conn.execute(

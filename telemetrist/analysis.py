@@ -6,6 +6,7 @@ a lap to numbers a race engineer would actually reason about.
 Pure Python on purpose - no numpy dependency to install on the gaming PC.
 """
 
+import bisect
 import itertools
 import math
 import random
@@ -1076,6 +1077,17 @@ def _rival_clock(rivals: list[dict]) -> list[tuple]:
     row of the batch is the one taken at (about) created_at, and the rest
     were taken that many milliseconds earlier.
     """
+    out = [(t, r["car_index"], r["pos_x"], r["pos_z"], r.get("speed_kmh"))
+           for t, r in rival_wall_times(rivals)
+           if r.get("pos_x") is not None and r.get("pos_z") is not None]
+    out.sort()
+    return out
+
+
+def rival_wall_times(rivals: list[dict]) -> list[tuple[float, dict]]:
+    """(wall clock, row) for opponent rows, by the batch rule _rival_clock
+    describes: the newest row of a batch was taken at its created_at. A row
+    without t_ms in a batch with times is left out."""
     by_batch: dict[float, list[dict]] = {}
     for r in rivals:
         by_batch.setdefault(r["created_at"], []).append(r)
@@ -1085,15 +1097,90 @@ def _rival_clock(rivals: list[dict]) -> list[tuple]:
                   if isinstance(r.get("t_ms"), (int, float))]
         newest = max(clocks) if clocks else None
         for r in rows:
-            if r.get("pos_x") is None or r.get("pos_z") is None:
-                continue
             t = created
-            if newest is not None and isinstance(r.get("t_ms"), (int, float)):
+            if newest is not None:
+                if not isinstance(r.get("t_ms"), (int, float)):
+                    continue    # the batch clock is a second off for it
                 t = created - (newest - r["t_ms"]) / 1000.0
-            out.append((t, r["car_index"], r["pos_x"], r["pos_z"],
-                        r.get("speed_kmh")))
-    out.sort()
+            out.append((t, r))
     return out
+
+
+# Within this far of another car, ahead or behind, a lap was not driven
+# alone. Measured at Daytona in the Volvo: a car 5-60 m ahead or behind
+# was worth ~+1 km/h average and ~0.2 s a lap.
+TRAFFIC_NEAR_M = 60.0
+# A lap with a car that near for this share of it reads as towed or pushed.
+TRAFFIC_SHARE = 0.10
+# Two samples further apart than this are a gap in the feed, not a stretch
+# to interpolate across.
+TRAFFIC_MAX_GAP_S = 0.5
+
+
+def _spline_at(trace: list[tuple[float, float]], times: list[float],
+               t: float) -> float | None:
+    """A car's spline at wall clock t, interpolated, or None off its trace."""
+    i = bisect.bisect_left(times, t)
+    if i < len(times) and times[i] == t:
+        return trace[i][1]
+    if i == 0 or i == len(times):
+        return None
+    (t0, s0), (t1, s1) = trace[i - 1], trace[i]
+    if t1 - t0 > TRAFFIC_MAX_GAP_S:
+        return None
+    ds = (s1 - s0 + 0.5) % 1.0 - 0.5          # across the line too
+    return (s0 + ds * (t - t0) / (t1 - t0)) % 1.0
+
+
+def lap_traffic(subject: list[tuple[float, float]],
+                others: dict[str, list[tuple[float, float]]],
+                track_m: float, near_m: float = TRAFFIC_NEAR_M) -> dict:
+    """Whether one lap was driven alone, in a tow, or with a car pushing.
+
+    subject: the lap's (wall clock, spline) samples. others: every other
+    car's (wall clock, spline) trace over the same stretch of time, by
+    any key, which `near` and `checked` give back. A gap is measured
+    along the lap, positive when the other car is ahead. `towed_share` / `pushed_share`: the share of the lap's samples
+    with a car within near_m ahead / behind; `ahead_m` / `behind_m`: the
+    typical (median) gap to it while it was. `checked`: the cars that were
+    on track while the lap was driven -- a "solo" verdict covers those and
+    no others.
+    """
+    traces = {name: sorted(tr) for name, tr in others.items() if tr}
+    times = {name: [p[0] for p in tr] for name, tr in traces.items()}
+    ahead, behind = [], []
+    near, checked = set(), set()
+    for t, s in subject:
+        gap_ahead = gap_behind = None
+        for name, tr in traces.items():
+            o = _spline_at(tr, times[name], t)
+            if o is None:
+                continue
+            checked.add(name)
+            gap = ((o - s + 0.5) % 1.0 - 0.5) * track_m
+            if abs(gap) <= near_m:
+                near.add(name)
+            if gap >= 0:
+                gap_ahead = gap if gap_ahead is None else min(gap_ahead, gap)
+            else:
+                gap_behind = (-gap if gap_behind is None
+                              else min(gap_behind, -gap))
+        if gap_ahead is not None and gap_ahead <= near_m:
+            ahead.append(gap_ahead)
+        if gap_behind is not None and gap_behind <= near_m:
+            behind.append(gap_behind)
+    n = len(subject) or 1
+    towed_share, pushed_share = len(ahead) / n, len(behind) / n
+    towed = towed_share >= TRAFFIC_SHARE
+    pushed = pushed_share >= TRAFFIC_SHARE
+    verdict = ("towed and pushed" if towed and pushed else "towed" if towed
+               else "pushed" if pushed else "solo")
+    return {"verdict": verdict,
+            "towed_share": round(towed_share, 2),
+            "pushed_share": round(pushed_share, 2),
+            "ahead_m": round(median(ahead), 1) if ahead else None,
+            "behind_m": round(median(behind), 1) if behind else None,
+            "near": sorted(near), "checked": sorted(checked)}
 
 
 def _ego_position_at(samples: list[dict], clock, t: float):

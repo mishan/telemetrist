@@ -9,6 +9,12 @@ and the setup files may still change between minor versions.
 
 ### Added
 
+- The port for LapSeer, the lap simulator: 127.0.0.1:9668 serves the data
+  its page needs (installed cars and tracks, a car's data files, a
+  layout's racing line, legal setup ranges, saved setups), and saves a
+  setup through the same checks as `write_setup`, never over an existing
+  name. It answers only its own paths, only requests naming it in Host,
+  only JSON posts and only names of installed content.
 - Every lap summary says what the gearing did: whether top gear sat on the
   limiter, for how long and where, or how far short of it it peaked.
   `detail="full"` adds each gear's speed at the limiter.
@@ -17,9 +23,22 @@ and the setup files may still change between minor versions.
   shows it. With it, `lap_summary(detail="full")` prices every gear and
   final-drive setting in km/h at the limiter, from the gearing one lap
   measured.
+- `list_rivals` says whether each rival's best laps were driven alone or
+  in a tow: "solo", "towed" or "pushed" by a car within 60 m, with the
+  typical gap and who it was, the driver's own car included.
 
 ### Fixed
 
+- `write_setup` files the tyre setting under `[TYRES]`, the name setup
+  files use, whether it is given as `TYRES` or as the setup screen's
+  `COMPOUND`. It used to drop `TYRES` as unknown and write `COMPOUND`,
+  which the game ignores.
+- When the bridge port is taken, telemetrist now says who holds it instead
+  of guessing "an orphaned server": another chat's live server (normal), a
+  telemetrist whose client is gone (with the command to stop it, and a
+  `session_check` to-do), an older telemetrist, or another program. It
+  asks the holder first, since Windows can report the owner as PID 0;
+  `/status` now names the server's process and its parent for this.
 - Cars that number their gears from first gear had every gear filed one
   off from their setup files: a loaded setup matched none of its files,
   `write_setup` refused top gear, and first gear was limited to second

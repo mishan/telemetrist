@@ -53,7 +53,7 @@ except ImportError:  # mcp SDK 1.x
 
 from . import analysis, config, db, line_map, retention  # noqa: E402
 from . import circuit, places, setups, supervisor, suspension  # noqa: E402
-from . import guide, sims, turns, update  # noqa: E402
+from . import guide, lapseer, sims, turns, update  # noqa: E402
 from .collector import Collector  # noqa: E402
 from .sims.base import WHEELS  # noqa: E402
 
@@ -296,7 +296,29 @@ from .bridge import Bridge  # noqa: E402
 BRIDGE_PORT = int(config.env("BRIDGE_PORT", "9666"))
 _bridge = Bridge(DB_PATH, _collector, BRIDGE_PORT,
                  lan=config.env("DASH_LAN", "") == "1")
+_bridge.version = _version()
 _bridge.start()
+
+# The lap simulator's page and data, on a loopback port of its own. A test
+# harness that binds the bridge to a free port (0) gets the same here.
+try:
+    LAPSEER_PORT = int(config.env(
+        "LAPSEER_PORT", "0" if config.env("BRIDGE_PORT") == "0" else "9668"))
+except ValueError:      # a typo must not stop the MCP server starting
+    LAPSEER_PORT = 9668
+
+
+def _game_car() -> str | None:
+    game = _game_now()
+    return game.get("car") if game.get("status") not in (
+        None, "not running", "off") else None
+
+
+_lapseer = lapseer.LapseerServer(
+    DB_PATH, AC_DOCS_DIR, RANGES_DIR, LAPSEER_PORT, identity=_bridge.identity,
+    version=_version(), game_car=_game_car,
+    web_dir=DATA_DIR / "lapseer-web" / "current")
+_lapseer.start()
 
 # Start recording the moment the server exists, rather than waiting to be
 # asked. The host restarts this process whenever it likes -- between turns,
@@ -913,6 +935,11 @@ def _app_link() -> dict:
             "this instance does not hold the bridge port. With another chat "
             "open, its server holds it: the app's data still arrives, but "
             "a message sent from here does not reach the driver.")
+        h = _bridge.port_holder()
+        if h:
+            out["port_holder"] = {k: h[k] for k in (
+                "pid", "process", "telemetrist", "orphaned", "how_to_stop")
+                if h[k] is not None}
     return out
 
 
@@ -1008,6 +1035,13 @@ def session_check() -> str:
                 "laps_captured": captured}
 
     out["app"] = _app_link()
+    holder = out["app"].get("port_holder") or {}
+    if holder.get("orphaned"):
+        stop = holder.get("how_to_stop")
+        to_do.append("an orphaned telemetrist holds the bridge port, so the "
+                     "in-game app talks to nobody: ask the driver, then "
+                     + (f"run {stop} and restart_server" if stop else
+                        "restart Windows, since the OS will not name it"))
     if (not out["app"]["connected"] and not _bridge.error
             and "app" in sims.capabilities(sim).values()):
         to_do.append("the in-game app is not connected: no opponents, "
@@ -1058,12 +1092,12 @@ def list_sessions() -> str:
 @_tool("List rivals")
 def list_rivals(session_id: int | None = None,
                 limit: Annotated[int, Field(ge=1, le=200)] = 20) -> str:
-    """Opponents seen in a session, in best-lap order, with how much of their
-    telemetry was captured.
+    """Opponents in a session, in best-lap order.
 
-    Best laps are timed off each car's own trace (`laps_timed_from_trace`);
-    `server_best_lap_ms` lags and repeats -- do not quote it. Needs the
-    in-game app; without it there is no opponent data."""
+    Times come from each car's trace unless `lap_time_source` is
+    "server"; never quote `server_best_lap_ms`. `traffic`: "solo", or
+    "towed"/"pushed" by a car within 60 m ahead/behind for 10%+ of a
+    lap; `near` names it ("you": the driver)."""
     sid = _active_session(session_id)
     if sid is None:
         return _j({"error": "no active session; pass session_id explicitly"})
@@ -1074,6 +1108,7 @@ def list_rivals(session_id: int | None = None,
         return _j({"session_id": sid, "rivals": [],
                    "note": "No opponent data. The in-game app must be "
                            "running and updated to push rival telemetry."})
+    length, _ = _track_length(sid)
     for r in rivals:
         laps = db.well_covered_rival_laps(
             _conn, sid, r["car_index"], traced=r.pop("trace_lap_times", None))
@@ -1084,10 +1119,25 @@ def list_rivals(session_id: int | None = None,
         r["best_captured_laps"] = [
             {"lap_number": l["lap_count"] + 1,
              "lap_time_ms": l["lap_time_ms"],
-             "lap_time_source": l["lap_time_source"], "samples": l["n"]}
+             "lap_time_source": l["lap_time_source"], "samples": l["n"],
+             "traffic": _rival_traffic(sid, r["car_index"], l["lap_count"],
+                                       length)}
             for l in laps[:3]
         ]
     return _j({"session_id": sid, "rivals": rivals})
+
+
+def _rival_traffic(sid: int, car_index: int, lap_count: int,
+                   length: float | None) -> dict | None:
+    """A rival lap's traffic, trimmed for the list: who was near, not every
+    car that was on track."""
+    if not length:
+        return None
+    t = db.rival_lap_traffic(_conn, sid, car_index, lap_count, length)
+    if t is None:
+        return None
+    t["cars_on_track"] = len(t.pop("checked"))
+    return {k: v for k, v in t.items() if v is not None}
 
 
 def _well_covered_rival_laps(sid: int, car_index: int) -> list[dict]:
@@ -3624,7 +3674,7 @@ def _shutdown() -> None:
     over at once instead of after the claim goes stale. The bridge closes
     its listening socket rather than leaving it to the OS.
     """
-    for stop in (_collector.stop, _bridge.stop, _conn.close):
+    for stop in (_collector.stop, _bridge.stop, _lapseer.stop, _conn.close):
         try:
             stop()
         except Exception:      # noqa: BLE001 - on the way out regardless
