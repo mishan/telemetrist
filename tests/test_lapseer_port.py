@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support import FakeCollector, make_session, run_module  # noqa: E402
 
-from telemetrist import bridge as B, db, lapsim, ports, setups  # noqa: E402
+from telemetrist import bridge as B, db, lapseer, ports, setups  # noqa: E402
 
 CAR, ACD_CAR, TRACK = "test_car", "packed_car", "test_track"
 RANGES = {"FRONT_BIAS": (50, 80, 1), "FUEL": (0, 60, 1),
@@ -64,7 +64,7 @@ def _server(d: Path):
             (CAR, name, name.title(), lo, hi, step))
     conn.commit()
     conn.close()
-    srv = lapsim.LapsimServer(path, docs, d / "ranges", port=0,
+    srv = lapseer.LapseerServer(path, docs, d / "ranges", port=0,
                               version="9.9.9")
     srv.start()
     return srv, docs
@@ -108,12 +108,12 @@ def _files(docs):
 
 def test_hello_names_the_api_and_the_server_process():
     def t(srv, docs):
-        code, h, hdr = _req(srv.port, "GET", "/lapsim/v1/hello")
+        code, h, hdr = _req(srv.port, "GET", "/lapseer/v1/hello")
         assert code == 200 and h["api"] == {"1": 0}, h
         assert h["acFound"] is True and h["telemetrist"] == "9.9.9", h
         assert h["server"]["pid"] == os.getpid(), h
         assert "save" in h["features"], h
-        assert hdr["content-security-policy"] == lapsim.CSP, hdr
+        assert hdr["content-security-policy"] == lapseer.CSP, hdr
     _with_server(t)
 
 
@@ -127,11 +127,11 @@ def test_the_port_check_recognizes_the_lap_sim_port_as_telemetrist():
 
 def test_cars_and_tracks_are_listed_with_display_names_and_lines():
     def t(srv, docs):
-        _, cars, _ = _req(srv.port, "GET", "/lapsim/v1/cars")
+        _, cars, _ = _req(srv.port, "GET", "/lapseer/v1/cars")
         by = {c["folder"]: c for c in cars["cars"]}
         assert by[CAR]["name"] == "Test Car" and by[CAR]["hasData"], by
         assert by[ACD_CAR]["name"] == ACD_CAR and by[ACD_CAR]["hasData"], by
-        _, tr, _ = _req(srv.port, "GET", "/lapsim/v1/tracks")
+        _, tr, _ = _req(srv.port, "GET", "/lapseer/v1/tracks")
         (track,) = tr["tracks"]
         lays = {l["layout"]: l for l in track["layouts"]}
         assert lays["full"]["hasLine"] and not lays["short"]["hasLine"], lays
@@ -141,10 +141,10 @@ def test_cars_and_tracks_are_listed_with_display_names_and_lines():
 
 def test_a_cars_files_come_from_its_data_folder_or_its_acd():
     def t(srv, docs):
-        code, c, _ = _req(srv.port, "GET", f"/lapsim/v1/car/{CAR}")
+        code, c, _ = _req(srv.port, "GET", f"/lapseer/v1/car/{CAR}")
         assert code == 200 and c["from"] == "install", c
         assert base64.b64decode(c["files"]["final.rto"]).startswith(b"13/44")
-        code, c, _ = _req(srv.port, "GET", f"/lapsim/v1/car/{ACD_CAR}")
+        code, c, _ = _req(srv.port, "GET", f"/lapseer/v1/car/{ACD_CAR}")
         assert list(c["files"]) == ["data.acd"], c
         assert base64.b64decode(c["files"]["data.acd"])[:4] == b"\x07\0\0\0"
     _with_server(t)
@@ -152,34 +152,34 @@ def test_a_cars_files_come_from_its_data_folder_or_its_acd():
 
 def test_the_racing_line_or_a_sentence_saying_what_is_missing():
     def t(srv, docs):
-        code, l, _ = _req(srv.port, "GET", f"/lapsim/v1/line/{TRACK}/full")
+        code, l, _ = _req(srv.port, "GET", f"/lapseer/v1/line/{TRACK}/full")
         assert code == 200 and base64.b64decode(l["line"]) == b"LINE", l
-        code, l, _ = _req(srv.port, "GET", f"/lapsim/v1/line/{TRACK}/short")
+        code, l, _ = _req(srv.port, "GET", f"/lapseer/v1/line/{TRACK}/short")
         assert code == 404 and "fast_lane.ai" in l["error"], l
-        code, l, _ = _req(srv.port, "GET", f"/lapsim/v1/line/{TRACK}/nope")
+        code, l, _ = _req(srv.port, "GET", f"/lapseer/v1/line/{TRACK}/nope")
         assert code == 404 and "layout" in l["error"], l
     _with_server(t)
 
 
 def test_ranges_and_saved_setups_newest_first():
     def t(srv, docs):
-        code, r, _ = _req(srv.port, "GET", f"/lapsim/v1/ranges/{CAR}")
+        code, r, _ = _req(srv.port, "GET", f"/lapseer/v1/ranges/{CAR}")
         names = {x["name"] for x in r["ranges"]}
         assert code == 200 and names == set(RANGES), r
-        code, r, _ = _req(srv.port, "GET", f"/lapsim/v1/ranges/{ACD_CAR}")
+        code, r, _ = _req(srv.port, "GET", f"/lapseer/v1/ranges/{ACD_CAR}")
         assert code == 404, r
         d = docs / "setups" / CAR / TRACK
         for i, n in enumerate(("old", "new")):
             (d / f"{n}.ini").write_text("[FUEL]\nVALUE=10\n")
             os.utime(d / f"{n}.ini", (time.time() + i, time.time() + i))
-        _, s, _ = _req(srv.port, "GET", f"/lapsim/v1/setups/{CAR}/{TRACK}")
+        _, s, _ = _req(srv.port, "GET", f"/lapseer/v1/setups/{CAR}/{TRACK}")
         assert s["setups"] == ["new", "old"], s
     _with_server(t)
 
 
 def test_a_save_is_written_through_the_setup_checks():
     def t(srv, docs):
-        code, r, _ = _req(srv.port, "POST", "/lapsim/v1/setup", {
+        code, r, _ = _req(srv.port, "POST", "/lapseer/v1/setup", {
             "car": CAR, "track": TRACK, "name": "sim_v1", "base": None,
             "values": {"FRONT_BIAS": 99, "FUEL": 20, "TYRES": 1}})
         assert code == 201, r
@@ -191,7 +191,7 @@ def test_a_save_is_written_through_the_setup_checks():
 
 def test_a_save_without_a_base_must_cover_every_setting():
     def t(srv, docs):
-        code, r, _ = _req(srv.port, "POST", "/lapsim/v1/setup", {
+        code, r, _ = _req(srv.port, "POST", "/lapseer/v1/setup", {
             "car": CAR, "track": TRACK, "name": "partial",
             "values": {"FRONT_BIAS": 60}})
         assert code == 422 and "FUEL" in r["error"], r
@@ -204,7 +204,7 @@ def test_a_save_on_a_base_keeps_the_bases_other_settings():
         d = docs / "setups" / CAR / TRACK
         (d / "base.ini").write_text(
             "[FRONT_BIAS]\nVALUE=60\n[FUEL]\nVALUE=30\n[TYRES]\nVALUE=2\n")
-        code, r, _ = _req(srv.port, "POST", "/lapsim/v1/setup", {
+        code, r, _ = _req(srv.port, "POST", "/lapseer/v1/setup", {
             "car": CAR, "track": TRACK, "name": "on_base", "base": "base",
             "values": {"FRONT_BIAS": 65}})
         assert code == 201, r
@@ -220,7 +220,7 @@ def test_a_name_that_exists_is_refused_whatever_its_case():
         d = docs / "setups" / CAR / TRACK
         (d / "Mine.ini").write_text("[FUEL]\nVALUE=10\n")
         before = (d / "Mine.ini").read_bytes()
-        code, r, _ = _req(srv.port, "POST", "/lapsim/v1/setup", {
+        code, r, _ = _req(srv.port, "POST", "/lapseer/v1/setup", {
             "car": CAR, "track": TRACK, "name": "mine",
             "values": {"FRONT_BIAS": 60, "FUEL": 1, "COMPOUND": 0}})
         assert code == 409, r
@@ -231,16 +231,16 @@ def test_a_name_that_exists_is_refused_whatever_its_case():
 
 def test_only_its_own_paths_are_answered():
     def t(srv, docs):
-        for path in ("/status", "/dash", "/", "/lapsimx", "/lapsim/v2/hello",
-                     "/lapsim/v1/", "/lapsim/v1/hello/x"):
+        for path in ("/status", "/dash", "/", "/lapseerx", "/lapseer/v2/hello",
+                     "/lapseer/v1/", "/lapseer/v1/hello/x"):
             code, _, hdr = _req(srv.port, "GET", path)
             assert code == 404, (path, code)
-            assert hdr["content-security-policy"] == lapsim.CSP, path
+            assert hdr["content-security-policy"] == lapseer.CSP, path
             assert "access-control-allow-origin" not in hdr, path
     _with_server(t)
 
 
-def test_the_bridge_answers_no_lapsim_path():
+def test_the_bridge_answers_no_lapseer_path():
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "t.db"
         conn = db.connect(path)
@@ -248,8 +248,8 @@ def test_the_bridge_answers_no_lapsim_path():
         br = B.Bridge(path, FakeCollector(running=True), 0)
         br.start()
         try:
-            code, _, _ = _req(br.port, "GET", "/lapsim/")
-            code2, _, _ = _req(br.port, "GET", "/lapsim/v1/hello")
+            code, _, _ = _req(br.port, "GET", "/lapseer/")
+            code2, _, _ = _req(br.port, "GET", "/lapseer/v1/hello")
         finally:
             br.stop()
             conn.close()
@@ -260,11 +260,11 @@ def test_a_foreign_host_is_refused():
     def t(srv, docs):
         for host in ("evil.example", f"evil.example:{srv.port}",
                      "127.0.0.1", f"127.0.0.1:{srv.port + 1}"):
-            code, _, hdr = _req(srv.port, "GET", "/lapsim/v1/hello",
+            code, _, hdr = _req(srv.port, "GET", "/lapseer/v1/hello",
                                 host=host)
             assert code == 403, host
-            assert hdr["content-security-policy"] == lapsim.CSP
-        code, _, _ = _req(srv.port, "POST", "/lapsim/v1/setup", {
+            assert hdr["content-security-policy"] == lapseer.CSP
+        code, _, _ = _req(srv.port, "POST", "/lapseer/v1/setup", {
             "car": CAR, "track": TRACK, "name": "x",
             "values": {"FRONT_BIAS": 60, "FUEL": 1, "COMPOUND": 0}},
             host="evil.example")
@@ -279,11 +279,11 @@ def test_a_post_that_is_not_json_is_refused():
                                       "COMPOUND": 0}}).encode()
         for ctype in ("text/plain", "application/x-www-form-urlencoded",
                       "multipart/form-data"):
-            code, _, _ = _req(srv.port, "POST", "/lapsim/v1/setup", body,
+            code, _, _ = _req(srv.port, "POST", "/lapseer/v1/setup", body,
                               ctype=ctype)
             assert code == 415, ctype
         assert _files(docs) == [], _files(docs)
-        code, _, hdr = _req(srv.port, "OPTIONS", "/lapsim/v1/setup")
+        code, _, hdr = _req(srv.port, "OPTIONS", "/lapseer/v1/setup")
         assert "access-control-allow-origin" not in hdr
     _with_server(t)
 
@@ -296,18 +296,18 @@ def test_names_that_could_walk_out_of_the_content_folders_are_refused():
         for name in ("..", "%2e%2e", "..%2fsecret", "%2e%2e%2fsecret",
                      "x%5c..%5csecret", "C:%5cWindows", "test_car%2f..",
                      "%00", ".hidden", "test_car%20"):
-            for route in (f"/lapsim/v1/car/{name}",
-                          f"/lapsim/v1/line/{name}",
-                          f"/lapsim/v1/line/{TRACK}/{name}",
-                          f"/lapsim/v1/ranges/{name}",
-                          f"/lapsim/v1/setups/{name}/{TRACK}"):
+            for route in (f"/lapseer/v1/car/{name}",
+                          f"/lapseer/v1/line/{name}",
+                          f"/lapseer/v1/line/{TRACK}/{name}",
+                          f"/lapseer/v1/ranges/{name}",
+                          f"/lapseer/v1/setups/{name}/{TRACK}"):
                 code, body, _ = _req(srv.port, "GET", route)
                 assert code == 404, (route, code, body)
                 assert b"secret" not in json.dumps(body).encode(), route
         for car, track, name in (("..", TRACK, "x"), (CAR, "..", "x"),
                                  (CAR, TRACK, "../x"), (CAR, TRACK, "a\\b"),
                                  (CAR, f"{TRACK}/..", "x")):
-            code, _, _ = _req(srv.port, "POST", "/lapsim/v1/setup", {
+            code, _, _ = _req(srv.port, "POST", "/lapseer/v1/setup", {
                 "car": car, "track": track, "name": name,
                 "values": {"FRONT_BIAS": 60, "FUEL": 1, "COMPOUND": 0}})
             assert code in (400, 404), (car, track, name, code)
@@ -317,10 +317,10 @@ def test_names_that_could_walk_out_of_the_content_folders_are_refused():
 
 def test_the_page_is_a_plain_note_until_it_is_installed():
     def t(srv, docs):
-        code, page, hdr = _req(srv.port, "GET", "/lapsim/")
+        code, page, hdr = _req(srv.port, "GET", "/lapseer/")
         assert code == 200 and b"not installed" in page, page
         assert hdr["cache-control"] == "no-cache", hdr
-        assert hdr["content-security-policy"] == lapsim.CSP
+        assert hdr["content-security-policy"] == lapseer.CSP
     _with_server(t)
 
 
@@ -346,15 +346,15 @@ def test_the_pages_own_body_saves_on_a_base_setup():
                 ("FRONT_BIAS", 77), ("FUEL", 23), ("TYRES", 1),
                 ("INTERNAL_GEAR_7", 13), ("FINAL_RATIO", 10),
                 ("ARB_FRONT", 32600))))
-        code, r, _ = _req(srv.port, "POST", "/lapsim/v1/setup", {
-            "car": CAR, "track": TRACK, "name": "lapsim_daytona",
+        code, r, _ = _req(srv.port, "POST", "/lapseer/v1/setup", {
+            "car": CAR, "track": TRACK, "name": "lapseer_daytona",
             "base": "v8", "values": {"INTERNAL_GEAR_7": 12,
                                      "FINAL_RATIO": 11, "FRONT_BIAS": 78,
                                      "FUEL": 34, "GEARSET": 2,
                                      "WING_1": 4}})
         assert code == 201, r
         assert r["clamped"] == {} and r["unknown_sections"] == [], r
-        got = setups.read_setup(docs, CAR, TRACK, "lapsim_daytona")
+        got = setups.read_setup(docs, CAR, TRACK, "lapseer_daytona")
         assert got["INTERNAL_GEAR_7"] == 12 and got["FINAL_RATIO"] == 11, got
         assert got["FRONT_BIAS"] == 78 and got["FUEL"] == 34, got
         assert got["GEARSET"] == 2 and got["WING_1"] == 4, got

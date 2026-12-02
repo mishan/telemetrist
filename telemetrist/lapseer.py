@@ -7,16 +7,16 @@ go through the same checks as every other setup telemetrist writes.
 This serves both, on 127.0.0.1 only, on a port of its own (9668 by
 default) so nothing here shares a listener with the in-game app's bridge.
 
-    GET  /lapsim/                     the page (or a note that it is not
-                                      installed yet)
-    GET  /lapsim/v1/hello             api version, features, this server
-    GET  /lapsim/v1/cars              installed cars
-    GET  /lapsim/v1/tracks            installed tracks and their layouts
-    GET  /lapsim/v1/car/<car>         the car's data files, base64
-    GET  /lapsim/v1/line/<track>[/<layout>]   ai/fast_lane.ai, base64
-    GET  /lapsim/v1/ranges/<car>      legal setup ranges and screen labels
-    GET  /lapsim/v1/setups/<car>/<track>      saved setup names, newest first
-    POST /lapsim/v1/setup             write a setup (never overwrites)
+    GET  /lapseer/                     the page (or a note that it is not
+                                       installed yet)
+    GET  /lapseer/v1/hello             api version, features, this server
+    GET  /lapseer/v1/cars              installed cars
+    GET  /lapseer/v1/tracks            installed tracks and their layouts
+    GET  /lapseer/v1/car/<car>         the car's data files, base64
+    GET  /lapseer/v1/line/<track>[/<layout>]   ai/fast_lane.ai, base64
+    GET  /lapseer/v1/ranges/<car>      legal setup ranges and screen labels
+    GET  /lapseer/v1/setups/<car>/<track>     saved setup names, newest first
+    POST /lapseer/v1/setup             write a setup (never overwrites)
 
 Every name in a path must be the plain folder name of something
 installed; anything else is refused before a file is touched. Requests
@@ -174,7 +174,7 @@ def saved_setups(docs: Path, car: str, track: str) -> list[str]:
     return [p.stem for p in paths]
 
 
-class LapsimServer:
+class LapseerServer:
     def __init__(self, db_path, docs_dir: Path, ranges_dir: Path,
                  port: int = 9668, identity=None, version: str | None = None,
                  game_car=None, web_dir: Path | None = None):
@@ -323,7 +323,7 @@ class LapsimServer:
         srv = self
 
         class Handler(BaseHTTPRequestHandler):
-            server_version = "telemetrist-lapsim"
+            server_version = "telemetrist-lapseer"
             sys_version = ""
 
             def log_message(self, *a):  # stdio is MCP's channel
@@ -351,13 +351,13 @@ class LapsimServer:
                     f"127.0.0.1:{port}", f"localhost:{port}")
 
             def _parts(self) -> list[str] | None:
-                """The path's segments after /lapsim/v1/, decoded, or None
+                """The path's segments after /lapseer/v1/, decoded, or None
                 when the path is not one this port serves."""
                 path = self.path.partition("?")[0]
-                if not path.startswith("/lapsim/v1/"):
+                if not path.startswith("/lapseer/v1/"):
                     return None
                 return [unquote(p) for p in
-                        path[len("/lapsim/v1/"):].split("/")]
+                        path[len("/lapseer/v1/"):].split("/")]
 
             def do_GET(self):
                 try:
@@ -369,14 +369,14 @@ class LapsimServer:
                 if not self._host_ok():
                     return self._send(403, {"error": "forbidden"})
                 path = self.path.partition("?")[0]
-                if path == "/lapsim":
+                if path == "/lapseer":
                     self.send_response(301)
-                    self.send_header("Location", "/lapsim/")
+                    self.send_header("Location", "/lapseer/")
                     self.send_header("Content-Security-Policy", CSP)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                if path == "/lapsim/":
+                if path == "/lapseer/":
                     return self._send(200, srv.page(), "text/html; "
                                       "charset=utf-8", cache="no-cache")
                 p = self._parts()
@@ -509,7 +509,7 @@ class LapsimServer:
                                                 self._handler)
         except OSError as e:
             if self.holder is None:
-                self.error = f"lap sim port {self._port} is taken: {e}"
+                self.error = f"LapSeer port {self._port} is taken: {e}"
             return False
         self.error = None
         self.holder = None
@@ -521,7 +521,7 @@ class LapsimServer:
     def _retry(self):
         from . import ports
         self.holder = ports.holder(self._port)
-        self.error = (f"lap sim port {self._port} is taken. "
+        self.error = (f"LapSeer port {self._port} is taken. "
                       f"{self.holder['summary']}")
         while not self._stop.wait(BIND_RETRY_INTERVAL):
             if self._try_bind():
@@ -533,7 +533,7 @@ class LapsimServer:
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self._port}/lapsim/"
+        return f"http://127.0.0.1:{self._port}/lapseer/"
 
     def stop(self):
         self._stop.set()

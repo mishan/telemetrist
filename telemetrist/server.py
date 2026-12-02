@@ -53,7 +53,7 @@ except ImportError:  # mcp SDK 1.x
 
 from . import analysis, config, db, line_map, retention  # noqa: E402
 from . import circuit, places, setups, supervisor, suspension  # noqa: E402
-from . import guide, lapsim, sims, turns, update  # noqa: E402
+from . import guide, lapseer, sims, turns, update  # noqa: E402
 from .collector import Collector  # noqa: E402
 from .sims.base import WHEELS  # noqa: E402
 
@@ -301,8 +301,8 @@ _bridge.start()
 
 # The lap simulator's page and data, on a loopback port of its own. A test
 # harness that binds the bridge to a free port (0) gets the same here.
-LAPSIM_PORT = int(config.env(
-    "LAPSIM_PORT", "0" if config.env("BRIDGE_PORT") == "0" else "9668"))
+LAPSEER_PORT = int(config.env(
+    "LAPSEER_PORT", "0" if config.env("BRIDGE_PORT") == "0" else "9668"))
 
 
 def _game_car() -> str | None:
@@ -311,11 +311,11 @@ def _game_car() -> str | None:
         None, "not running", "off") else None
 
 
-_lapsim = lapsim.LapsimServer(DB_PATH, AC_DOCS_DIR, RANGES_DIR, LAPSIM_PORT,
-                              identity=_bridge.identity, version=_version(),
-                              game_car=_game_car,
-                              web_dir=DATA_DIR / "lapsim-web" / "current")
-_lapsim.start()
+_lapseer = lapseer.LapseerServer(
+    DB_PATH, AC_DOCS_DIR, RANGES_DIR, LAPSEER_PORT, identity=_bridge.identity,
+    version=_version(), game_car=_game_car,
+    web_dir=DATA_DIR / "lapseer-web" / "current")
+_lapseer.start()
 
 # Start recording the moment the server exists, rather than waiting to be
 # asked. The host restarts this process whenever it likes -- between turns,
@@ -3669,7 +3669,7 @@ def _shutdown() -> None:
     over at once instead of after the claim goes stale. The bridge closes
     its listening socket rather than leaving it to the OS.
     """
-    for stop in (_collector.stop, _bridge.stop, _lapsim.stop, _conn.close):
+    for stop in (_collector.stop, _bridge.stop, _lapseer.stop, _conn.close):
         try:
             stop()
         except Exception:      # noqa: BLE001 - on the way out regardless

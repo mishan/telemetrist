@@ -44,7 +44,7 @@ def _ask(port: int, timeout: float,
 
 def _is_telemetrist(status: dict | None) -> bool:
     # Every telemetrist's /status has carried these two, since the first;
-    # the lap sim port's hello carries its api and server instead.
+    # the LapSeer port's hello carries its api and server instead.
     return bool(status) and (("running" in status and "status" in status)
                              or ("api" in status and "server" in status))
 
@@ -147,8 +147,8 @@ def holder(port: int, timeout: float = ASK_TIMEOUT_S) -> dict:
     """
     answers, status = _ask(port, timeout)
     if answers and not _is_telemetrist(status):
-        # The lap sim's port answers its hello, not /status.
-        _, hello = _ask(port, timeout, "/lapsim/v1/hello")
+        # The LapSeer port answers its hello, not /status.
+        _, hello = _ask(port, timeout, "/lapseer/v1/hello")
         if _is_telemetrist(hello):
             status = hello
     tm = _is_telemetrist(status) if answers else False
