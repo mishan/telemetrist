@@ -9,6 +9,12 @@ and the setup files may still change between minor versions.
 
 ### Added
 
+- The lap simulator's port: 127.0.0.1:9668 serves the lap sim page and
+  the data it needs (installed cars and tracks, a car's data files, a
+  layout's racing line, legal setup ranges, saved setups), and saves a
+  setup through the same checks as `write_setup`, never over an existing
+  name. It answers only its own paths, only requests naming it in Host,
+  only JSON posts and only names of installed content.
 - Every lap summary says what the gearing did: whether top gear sat on the
   limiter, for how long and where, or how far short of it it peaked.
   `detail="full"` adds each gear's speed at the limiter.
@@ -20,6 +26,10 @@ and the setup files may still change between minor versions.
 
 ### Fixed
 
+- `write_setup` files the tyre setting under `[TYRES]`, the name setup
+  files use, whether it is given as `TYRES` or as the setup screen's
+  `COMPOUND`. It used to drop `TYRES` as unknown and write `COMPOUND`,
+  which the game ignores.
 - When the bridge port is taken, telemetrist now says who holds it instead
   of guessing "an orphaned server": another chat's live server (normal), a
   telemetrist whose client is gone (with the command to stop it, and a
