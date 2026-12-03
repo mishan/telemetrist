@@ -566,19 +566,23 @@ class LapseerServer:
     # -- the page ----------------------------------------------------------
 
     def web(self) -> dict | None:
-        """The installed page's manifest, re-read when the file changes (an
-        update swaps the whole folder), or None with no page installed."""
+        """The installed page's manifest, or None with no page installed or
+        one whose files no longer match it. Checked again whenever any
+        file in the folder changes."""
         if not self._web_dir:
             return None
+        key = []
         try:
-            st = (Path(self._web_dir) / "manifest.json").stat()
-            key = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+            for p in sorted(Path(self._web_dir).rglob("*")):
+                st = p.stat()
+                key.append((p.as_posix(), st.st_mtime_ns, st.st_size,
+                            st.st_ino, st.st_ctime_ns))
         except OSError:
             return None
         with self._web_lock:
             if self._web_cache[0] != key:
                 self._web_cache = (key, lapseer_web.read_install(
-                    self._web_dir, verify=False))
+                    self._web_dir))
             return self._web_cache[1]
 
     def web_file(self, path: str) -> bytes | None:

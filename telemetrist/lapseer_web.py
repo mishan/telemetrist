@@ -49,6 +49,10 @@ MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_ZIP_BYTES = 32 * 1024 * 1024
 MAX_UNPACKED_BYTES = 64 * 1024 * 1024
 MAX_FILES = 512
+# GitHub's largest page; past this many pages the repository holds more
+# than LapSeer's releases.
+RELEASES_PER_PAGE = 100
+MAX_RELEASE_PAGES = 10
 
 _SEMVER = re.compile(r"^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -116,7 +120,8 @@ def parse_manifest(raw: bytes) -> dict:
         if key in seen:
             raise ReleaseError("The release's manifest lists a file twice.")
         seen.add(key)
-    if "index.html" not in seen:
+    # Exact: the port looks it up by that name.
+    if not any(f["path"] == "index.html" for f in files):
         raise ReleaseError("The release has no index.html.")
     return m
 
@@ -205,10 +210,18 @@ def latest(fetch=None) -> dict:
     """The newest release this server can serve, and the newer ones it
     passed over. Only the small manifests are fetched here."""
     fetch = fetch or _fetch
-    rels = json.loads(fetch(f"{_api()}/repos/{_repo()}/releases?per_page=50",
-                            MAX_MANIFEST_BYTES * 4))
+    rels = []
+    for n in range(1, MAX_RELEASE_PAGES + 1):
+        page = json.loads(fetch(
+            f"{_api()}/repos/{_repo()}/releases"
+            f"?per_page={RELEASES_PER_PAGE}&page={n}", MAX_MANIFEST_BYTES * 4))
+        if not isinstance(page, list):
+            break
+        rels += page
+        if len(page) < RELEASES_PER_PAGE:
+            break
     found = []
-    for rel in rels if isinstance(rels, list) else ():
+    for rel in rels:
         if not isinstance(rel, dict) or rel.get("draft") \
                 or rel.get("prerelease"):
             continue
@@ -310,8 +323,11 @@ def update(data_dir: Path, fetch=None) -> dict:
     installed. Never downgrades; a failure leaves the installed page as
     it was."""
     fetch = fetch or _fetch
-    have = installed(data_dir)
+    # The version even when its files no longer match: a damaged install
+    # may be repaired by the same release, never replaced by an older one.
+    have = read_install(_home(data_dir) / "current", verify=False)
     have_v = have["version"] if have else None
+    intact = installed(data_dir) is not None
     out = {"installed": have_v, "updated": False}
     try:
         best = latest(fetch)
@@ -321,9 +337,9 @@ def update(data_dir: Path, fetch=None) -> dict:
     out["latest"] = best["version"]
     if best["skipped"]:
         out["skipped"] = best["skipped"]
-    if best["version"] is None or (
-            have_v and parse_version(have_v) >= parse_version(
-                best["version"])):
+    if best["version"] is None or (have_v and (
+            parse_version(have_v) > parse_version(best["version"])
+            or (have_v == best["version"] and intact))):
         return out
     try:
         z = fetch(best["zip_url"], MAX_ZIP_BYTES)

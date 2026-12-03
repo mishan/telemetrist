@@ -23,6 +23,8 @@ def main() -> None:
     print(f"LapSeer:   {server._lapseer.url}"
           + ("" if server._lapseer.web() else
              "  (page not installed: telemetrist-lapseer --update)"))
+    if server._lapseer.error:
+        print(server._lapseer.error)
     if server._bridge.lan_url:
         print(f"Phone:     {server._bridge.lan_url}")
     if server._bridge.error:

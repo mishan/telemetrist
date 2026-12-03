@@ -14,6 +14,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -121,6 +122,8 @@ def test_a_manifest_that_is_not_lapseer_web_or_is_malformed_is_refused():
     m = json.loads(_manifest())
     m["api"]["version"] = "1"
     cases.append(json.dumps(m).encode())
+    # The port asks for index.html by exactly that name.
+    cases.append(_manifest(files={"INDEX.HTML": INDEX}))
     for raw in cases:
         try:
             W.parse_manifest(raw)
@@ -186,6 +189,23 @@ def test_the_newest_compatible_release_with_assets_is_chosen():
     assert not any(u.endswith(".zip") for u in fetch.calls), fetch.calls
 
 
+def test_a_compatible_release_past_the_first_page_is_found():
+    rel, served = _release("0.1.1")
+    # A full page of other releases: 100 is GitHub's largest page.
+    others = [{"tag_name": f"other@{i}.0.0", "assets": []}
+              for i in range(100)]
+
+    def fetch(url, limit=None):
+        if url.startswith(W.DEFAULT_API):
+            q = parse_qs(urlsplit(url).query)
+            n = int(q.get("page", ["1"])[0])
+            size = int(q.get("per_page", ["30"])[0])
+            rels = others + [rel]
+            return json.dumps(rels[(n - 1) * size:n * size]).encode()
+        return served[url]
+    assert W.latest(fetch)["version"] == "0.1.1"
+
+
 def test_no_release_at_all_says_so_rather_than_failing():
     out = W.latest(_fetcher())
     assert out["version"] is None and out["skipped"] == [], out
@@ -237,6 +257,13 @@ def test_an_older_release_never_replaces_a_newer_install():
         W.update(d, _fetcher(_release("0.2.0")))
         out = W.update(d, _fetcher(_release("0.1.9")))
         assert out["updated"] is False and out["installed"] == "0.2.0", out
+        # Not even once its files are damaged; the same release repairs it.
+        index = d / "lapseer-web" / "current" / "index.html"
+        index.write_bytes(b"x")
+        out = W.update(d, _fetcher(_release("0.1.9")))
+        assert out["updated"] is False and out["installed"] == "0.2.0", out
+        out = W.update(d, _fetcher(_release("0.2.0")))
+        assert out["updated"] is True and index.read_bytes() == INDEX, out
 
 
 def test_an_install_whose_files_were_changed_on_disk_is_not_trusted():
@@ -298,6 +325,21 @@ def test_the_installed_page_and_only_its_listed_files_are_served():
                 assert code == 404, (path, code)
             code, h, _ = _get(srv.port, "/lapseer/v1/hello")
             assert json.loads(h)["page"] == {"version": "0.1.1"}, h
+        finally:
+            srv.stop()
+
+
+def test_a_page_whose_files_changed_reads_as_not_installed():
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        W.update(d, _fetcher(_release("0.1.1")))
+        srv = _serve(d)
+        try:
+            code, h, _ = _get(srv.port, "/lapseer/v1/hello")
+            assert json.loads(h)["page"] == {"version": "0.1.1"}, h
+            (d / "lapseer-web" / "current" / "index.html").write_bytes(b"x")
+            code, h, _ = _get(srv.port, "/lapseer/v1/hello")
+            assert json.loads(h)["page"] is None, h
         finally:
             srv.stop()
 
