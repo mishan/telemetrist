@@ -115,10 +115,10 @@ def _files(docs):
 def test_hello_names_the_api_and_the_server_process():
     def t(srv, docs):
         code, h, hdr = _req(srv.port, "GET", "/lapseer/v1/hello")
-        assert code == 200 and h["api"] == {"1": 0}, h
+        assert code == 200 and h["api"] == {"1": 1}, h
         assert h["acFound"] is True and h["telemetrist"] == "9.9.9", h
         assert h["server"]["pid"] == os.getpid(), h
-        assert "save" in h["features"], h
+        assert "save" in h["features"] and "setup" in h["features"], h
         assert hdr["content-security-policy"] == lapseer.CSP, hdr
     _with_server(t)
 
@@ -180,6 +180,32 @@ def test_ranges_and_saved_setups_newest_first():
             os.utime(d / f"{n}.ini", (time.time() + i, time.time() + i))
         _, s, _ = _req(srv.port, "GET", f"/lapseer/v1/setups/{CAR}/{TRACK}")
         assert s["setups"] == ["new", "old"], s
+    _with_server(t)
+
+
+def test_a_saved_setup_is_read_back_whole_by_its_listed_name():
+    def t(srv, docs):
+        d = docs / "setups" / CAR / TRACK
+        text = "[FRONT_BIAS]\r\nVALUE=62\r\n\r\n[TYRES]\r\nVALUE=1\r\n"
+        (d / "My Race v2.ini").write_bytes(text.encode())
+        code, r, _ = _req(srv.port, "GET",
+                          f"/lapseer/v1/setup/{CAR}/{TRACK}/My%20Race%20v2")
+        assert code == 200 and r == {"name": "My Race v2", "text": text}, r
+        # Only by the name as listed: no other spelling, no extension, no
+        # setup of another car or track.
+        for name in ("my%20race%20v2", "My%20Race%20v2.ini", "missing"):
+            code, r, _ = _req(srv.port, "GET",
+                              f"/lapseer/v1/setup/{CAR}/{TRACK}/{name}")
+            assert code == 404 and r["error"].endswith("."), (name, r)
+            assert "missing" not in r["error"].lower(), r
+        code, r, _ = _req(srv.port, "GET", f"/lapseer/v1/setup/{ACD_CAR}/"
+                          f"{TRACK}/My%20Race%20v2")
+        assert code == 404, r
+        (d / "huge.ini").write_bytes(b"[FUEL]\nVALUE=1\n" +
+                                     b";" * (lapseer.MAX_SETUP_BYTES + 1))
+        code, r, _ = _req(srv.port, "GET",
+                          f"/lapseer/v1/setup/{CAR}/{TRACK}/huge")
+        assert code == 413, r
     _with_server(t)
 
 
@@ -337,7 +363,10 @@ def test_names_that_could_walk_out_of_the_content_folders_are_refused():
                           f"/lapseer/v1/line/{name}",
                           f"/lapseer/v1/line/{TRACK}/{name}",
                           f"/lapseer/v1/ranges/{name}",
-                          f"/lapseer/v1/setups/{name}/{TRACK}"):
+                          f"/lapseer/v1/setups/{name}/{TRACK}",
+                          f"/lapseer/v1/setup/{name}/{TRACK}/x",
+                          f"/lapseer/v1/setup/{CAR}/{name}/x",
+                          f"/lapseer/v1/setup/{CAR}/{TRACK}/{name}"):
                 code, body, _ = _req(srv.port, "GET", route)
                 assert code == 404, (route, code, body)
                 assert b"secret" not in json.dumps(body).encode(), route
