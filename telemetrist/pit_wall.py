@@ -20,6 +20,11 @@ def main() -> None:
 
     base = f"http://127.0.0.1:{server._bridge.port}/dash"
     print(f"Pit wall:  {base}\nOverlay:   {base}/overlay")
+    print(f"LapSeer:   {server._lapseer.url}"
+          + ("" if server._lapseer.web() else
+             "  (page not installed: telemetrist-lapseer --update)"))
+    if server._lapseer.error:
+        print(server._lapseer.error)
     if server._bridge.lan_url:
         print(f"Phone:     {server._bridge.lan_url}")
     if server._bridge.error:

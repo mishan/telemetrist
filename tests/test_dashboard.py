@@ -297,8 +297,10 @@ def test_the_pit_wall_runs_without_a_chat():
         stuck = threading.Timer(60, proc.kill)
         stuck.start()
         try:
-            lines = [proc.stdout.readline() for _ in range(3)]
+            lines = [proc.stdout.readline() for _ in range(4)]
             assert lines[-1].startswith("Ctrl+C"), lines
+            assert lines[2].startswith("LapSeer:   http://127.0.0.1:") \
+                and "/lapseer/" in lines[2], lines
             port = int(lines[0].split(":")[3].split("/")[0])
             code, _, body = _get(port, "/dash/live")
             assert code == 200 and "recording" in json.loads(body)

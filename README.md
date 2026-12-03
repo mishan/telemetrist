@@ -127,6 +127,12 @@ and the assistant gets it with the next thing it reads.
   on a phone** on the pit wall for a QR code. Anyone with the link can see it
   and ask questions; for a new one, delete `~/.telemetrist/dash-token` and
   restart.
+- **LapSeer, the lap simulator:** <http://127.0.0.1:9668/lapseer/>, served
+  while a chat or `telemetrist-pit-wall` is running. Run
+  `telemetrist-lapseer --update` once to install its page, and
+  `telemetrist-lapseer --car <car> --track <track>` to open it on a car.
+  The page is installed only when every file matches the release's list of
+  sizes and checksums, and the copy it replaces is kept.
 - **On a stream:** <http://127.0.0.1:9666/dash/overlay> is a strip of cards
   (position, lap clock and gap, fuel and tyres, a track map with every car,
   dimmed in the pit lane) on a transparent background. In OBS, add a

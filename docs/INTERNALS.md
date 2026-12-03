@@ -566,6 +566,8 @@ telemetrist/
   places.py     positions in meters and turns, for drivers
   retention.py  database size budget, trace thinning
   bridge.py     localhost HTTP bridge for the in-game app
+  lapseer.py    LapSeer's port, 9668: its page, the data it needs, setup saves
+  lapseer_web.py  telemetrist-lapseer: LapSeer's page, fetched and checked
   config.py     data dir + environment, including pre-rename fallbacks
   text.py       outside text (rival names, mod files) made safe to quote
   server.py     MCP tools

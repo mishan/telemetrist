@@ -53,6 +53,15 @@ def test_session_check_says_what_is_missing_before_the_first_lap():
     assert 0 <= after["app"]["last_seen_s"] < 5, after["app"]
     assert not any("in-game app" in t for t in after["to_do"]), after
     assert after["storage"]["laps"] >= len(ids), after["storage"]
+    # LapSeer opens on this session's car and track, wherever it is served.
+    ls = after["lapseer"]
+    session = after["session"]
+    assert ls["url"].startswith(
+        f"http://127.0.0.1:{s._lapseer.port}/lapseer/?car="), ls
+    assert f"car={session['car']}" in ls["url"], ls
+    assert f"track={session['track']}" in ls["url"], ls
+    assert ls["page"] is None and "telemetrist-lapseer --update" in \
+        ls["note"], ls
 
 
 def test_wait_for_lap_returns_the_next_lap_and_blocks_nothing_else():

@@ -15,6 +15,14 @@ and the setup files may still change between minor versions.
   setup through the same checks as `write_setup`, never over an existing
   name. It answers only its own paths, only requests naming it in Host,
   only JSON posts and only names of installed content.
+- LapSeer's page itself, at <http://127.0.0.1:9668/lapseer/>.
+  `telemetrist-lapseer --update` installs the newest release this
+  telemetrist can serve, only when every file matches the release's
+  manifest (size and sha256, nothing extra, no path that could leave the
+  folder), and keeps the copy it replaces. Only the files the installed
+  manifest lists are served. `telemetrist-lapseer --car C --track T` opens
+  it on a car and track, `session_check` gives the link for the session's
+  car and track, and the pit wall prints it on start.
 - Every lap summary says what the gearing did: whether top gear sat on the
   limiter, for how long and where, or how far short of it it peaked.
   `detail="full"` adds each gear's speed at the limiter.

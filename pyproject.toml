@@ -20,6 +20,7 @@ eval = ["anthropic"]
 telemetrist = "telemetrist.supervisor:main"
 telemetrist-update = "telemetrist.update:main"
 telemetrist-pit-wall = "telemetrist.pit_wall:main"
+telemetrist-lapseer = "telemetrist.lapseer_web:main"
 # The names from before the rename, which client configs may still use.
 assetto-mcp = "telemetrist.supervisor:main"
 assetto-mcp-update = "telemetrist.update:main"
