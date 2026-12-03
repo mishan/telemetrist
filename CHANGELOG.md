@@ -9,6 +9,10 @@ and the setup files may still change between minor versions.
 
 ### Added
 
+- LapSeer's port reads back one saved setup, so the page can compare its
+  answer with the driver's own setup: `GET /lapseer/v1/setup/<car>/<track>/<name>`
+  returns the file's text, by the name exactly as the setup list gives it.
+  Interface 1.1; `hello` lists it as the feature "setup".
 - The port for LapSeer, the lap simulator: 127.0.0.1:9668 serves the data
   its page needs (installed cars and tracks, a car's data files, a
   layout's racing line, legal setup ranges, saved setups), and saves a

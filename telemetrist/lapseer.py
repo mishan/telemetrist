@@ -16,6 +16,7 @@ default) so nothing here shares a listener with the in-game app's bridge.
     GET  /lapseer/v1/line/<track>[/<layout>]   ai/fast_lane.ai, base64
     GET  /lapseer/v1/ranges/<car>      legal setup ranges and screen labels
     GET  /lapseer/v1/setups/<car>/<track>     saved setup names, newest first
+    GET  /lapseer/v1/setup/<car>/<track>/<name>   one saved setup's text
     POST /lapseer/v1/setup             write a setup (never overwrites)
 
 Every name in a path must be the plain folder name of something
@@ -41,8 +42,9 @@ from . import circuit, db, lapseer_web, setups
 from .bridge import _ExclusiveHTTPServer
 
 API_VERSION = 1
-API_MINOR = 0
-FEATURES = ["cars", "tracks", "car", "line", "ranges", "setups", "save"]
+API_MINOR = 1
+FEATURES = ["cars", "tracks", "car", "line", "ranges", "setups", "setup",
+            "save"]
 
 # The page computes in a worker it starts from a blob: URL.
 CSP = ("default-src 'self'; connect-src 'self'; worker-src 'self' blob:; "
@@ -62,6 +64,8 @@ MAX_BODY_BYTES = 256 * 1024
 # past this is not a car's physics.
 MAX_CAR_BYTES = 16 * 1024 * 1024
 MAX_LINE_BYTES = 8 * 1024 * 1024
+# A setup file is a couple of KB.
+MAX_SETUP_BYTES = 256 * 1024
 LISTING_TTL_S = 30.0
 BIND_RETRY_INTERVAL = 5.0
 
@@ -368,6 +372,26 @@ class LapseerServer:
         self._listing.pop("setups", None)
         return 201, report
 
+    def read_saved(self, car: str, track: str, name: str) -> tuple[int, dict]:
+        """One saved setup's file, by its name exactly as the listing gives
+        it: the request's name is only compared, never put in a path."""
+        missing = (404, {"error": "No saved setup of that name for this car "
+                                  "and track."})
+        listed = next((n for n in saved_setups(self._docs, car, track)
+                       if n == name), None)
+        d = setups.setup_dir(self._docs, car, track, loose=False)
+        if listed is None or d is None:
+            return missing
+        f = d / f"{listed}.ini"
+        try:
+            if f.stat().st_size > MAX_SETUP_BYTES:
+                return 413, {"error": "The setup file is too large."}
+            raw = f.read_bytes()
+        except OSError:
+            return missing
+        return 200, {"name": listed,
+                     "text": raw.decode("utf-8-sig", errors="replace")}
+
     # -- HTTP --------------------------------------------------------------
 
     def start(self):
@@ -447,7 +471,7 @@ class LapseerServer:
                     return self._send(200, srv.hello())
                 root = srv._root()
                 if p[0] in ("cars", "tracks", "car", "line", "ranges",
-                            "setups") \
+                            "setups", "setup") \
                         and root is None:
                     return self._send(409, {
                         "error": "The Assetto Corsa install was not found. "
@@ -517,6 +541,14 @@ class LapseerServer:
                             "error": "That car or track is not installed."})
                     return self._send(200, {"setups": saved_setups(
                         srv._docs, car.name, track.name)})
+                if len(p) == 4 and p[0] == "setup":
+                    car = _installed(root, "cars", p[1])
+                    track = _installed(root, "tracks", p[2])
+                    if car is None or track is None:
+                        return self._send(404, {
+                            "error": "That car or track is not installed."})
+                    code, out = srv.read_saved(car.name, track.name, p[3])
+                    return self._send(code, out)
                 return self._send(404, {"error": "not found"})
 
             def do_POST(self):
