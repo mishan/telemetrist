@@ -219,7 +219,8 @@ def test_list_rivals_says_whether_each_best_lap_was_alone():
     lap = by_car[6]["best_captured_laps"][0]
     assert lap["traffic"]["verdict"] == "towed", lap
     assert lap["traffic"]["near"] == ["R5"], lap
-    assert by_car[5]["best_captured_laps"][0]["traffic"]["verdict"]         == "pushed", by_car[5]
+    assert by_car[5]["best_captured_laps"][0]["traffic"]["verdict"] \
+        == "pushed", by_car[5]
 
 
 def test_an_untimed_row_in_a_timed_batch_is_not_given_the_batch_clock():

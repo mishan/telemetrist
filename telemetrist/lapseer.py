@@ -586,7 +586,8 @@ class LapseerServer:
         and only while its bytes are still the ones listed. The request's
         path is looked up, never joined onto a folder."""
         m = self.web()
-        f = next((f for f in m["files"] if f["path"] == path), None)             if m else None
+        f = next((f for f in m["files"] if f["path"] == path), None) \
+            if m else None
         if f is None:
             return None
         try:
@@ -594,7 +595,8 @@ class LapseerServer:
                 *f["path"].split("/")).read_bytes()
         except OSError:
             return None
-        if len(data) != f["size"] or                 hashlib.sha256(data).hexdigest() != f["sha256"]:
+        if len(data) != f["size"] or \
+                hashlib.sha256(data).hexdigest() != f["sha256"]:
             return None
         return data
 
