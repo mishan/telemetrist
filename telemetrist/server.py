@@ -53,7 +53,7 @@ except ImportError:  # mcp SDK 1.x
 
 from . import analysis, config, db, line_map, retention  # noqa: E402
 from . import circuit, places, setups, supervisor, suspension  # noqa: E402
-from . import guide, lapseer, sims, turns, update  # noqa: E402
+from . import guide, lapseer, lapseer_web, sims, turns, update  # noqa: E402
 from .collector import Collector  # noqa: E402
 from .sims.base import WHEELS  # noqa: E402
 
@@ -943,6 +943,21 @@ def _app_link() -> dict:
     return out
 
 
+def _lapseer_link(session) -> dict:
+    """LapSeer, the lap simulator, opened on this session's car and track."""
+    s = session or {}
+    url = lapseer_web.page_url(_lapseer.port, s.get("car"), s.get("track"),
+                               s.get("track_config") or None)
+    m = _lapseer.web()
+    out = {"url": url, "page": m["version"] if m else None}
+    if m is None:
+        out["note"] = ("the page is not installed; with the driver's OK, "
+                       "telemetrist-lapseer --update installs it")
+    if _lapseer.error:
+        out["error"] = _lapseer.error
+    return out
+
+
 def _game_now() -> dict:
     """What shared memory says the game is doing, or why it cannot say."""
     try:
@@ -1076,6 +1091,7 @@ def session_check() -> str:
                                 and (NOTES_DIR / f"{car}.md").exists())}
     out["storage"] = {**retention.storage_report(_conn, DB_PATH),
                       "data_dir": str(DATA_DIR)}
+    out["lapseer"] = _lapseer_link(session)
     out["to_do"] = to_do
     return _j(out)
 

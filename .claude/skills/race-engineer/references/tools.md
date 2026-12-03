@@ -38,7 +38,10 @@ server holds the in-game app: data still arrives, but
 `send_driver_message` from here does not reach the driver. `storage` is
 the database's size against its budget, and how many laps were thinned to
 stay under it: `sample_stride` above 1 on a lap means its trace was
-decimated; numbers are intact, resolution is not.
+decimated; numbers are intact, resolution is not. `lapseer.url` opens
+LapSeer, the lap simulator, on the session's car and track; `page` null
+means its page is not installed, and `telemetrist-lapseer --update`
+installs it, with the driver's OK.
 
 **`start_recording()`** -- idempotent; recording starts with the server
 anyway, so this mostly undoes a `stop_recording`. If another instance holds

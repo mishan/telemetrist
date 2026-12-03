@@ -26,6 +26,7 @@ CORS answer), and every response carries a Content-Security-Policy.
 """
 
 import base64
+import hashlib
 import json
 import math
 import os
@@ -36,14 +37,26 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import circuit, db, setups
+from . import circuit, db, lapseer_web, setups
 from .bridge import _ExclusiveHTTPServer
 
 API_VERSION = 1
 API_MINOR = 0
 FEATURES = ["cars", "tracks", "car", "line", "ranges", "setups", "save"]
 
-CSP = "default-src 'self'; connect-src 'self'; frame-ancestors 'none'"
+# The page computes in a worker it starts from a blob: URL.
+CSP = ("default-src 'self'; connect-src 'self'; worker-src 'self' blob:; "
+       "frame-ancestors 'none'")
+# Built assets carry a content hash in their names, so a name is never
+# reused for different bytes.
+IMMUTABLE = "public, max-age=31536000, immutable"
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8", ".js": "text/javascript",
+    ".mjs": "text/javascript", ".css": "text/css",
+    ".json": "application/json", ".svg": "image/svg+xml",
+    ".png": "image/png", ".ico": "image/x-icon", ".webp": "image/webp",
+    ".woff2": "font/woff2", ".woff": "font/woff",
+    ".wasm": "application/wasm", ".txt": "text/plain; charset=utf-8"}
 MAX_BODY_BYTES = 256 * 1024
 # A car's data folder is a few hundred KB; data.acd the same. Anything far
 # past this is not a car's physics.
@@ -62,7 +75,8 @@ PLACEHOLDER = (
     "content='dark light'><title>LapSeer</title><body style='font:15px "
     "system-ui;padding:24px;max-width:40em'><h1>LapSeer</h1><p>The lap "
     "simulator page is not installed yet. The data it needs is already "
-    "being served here.</p>")
+    "being served here. To install the page, run</p><pre>"
+    "telemetrist-lapseer --update</pre>")
 
 
 def plain_name(name) -> bool:
@@ -193,6 +207,8 @@ class LapseerServer:
         self.version = version
         self._game_car = game_car or (lambda: None)
         self._web_dir = web_dir
+        self._web_lock = threading.Lock()
+        self._web_cache: tuple = (None, None)
         self._server = None
         self._stop = threading.Event()
         self._conn = None
@@ -234,6 +250,8 @@ class LapseerServer:
         out = {"api": {str(API_VERSION): API_MINOR}, "features": FEATURES,
                "telemetrist": self.version, "acFound": root is not None,
                "server": self._identity()}
+        m = self.web()
+        out["page"] = {"version": m["version"]} if m else None
         try:
             car = self._game_car()
         except Exception:      # noqa: BLE001 - the game is optional
@@ -414,7 +432,17 @@ class LapseerServer:
                                       "charset=utf-8", cache="no-cache")
                 p = self._parts()
                 if p is None:
-                    return self._send(404, {"error": "not found"})
+                    rel = path[len("/lapseer/"):] if path.startswith(
+                        "/lapseer/") else ""
+                    data = srv.web_file(rel) if rel else None
+                    if data is None:
+                        return self._send(404, {"error": "not found"})
+                    ext = rel[rel.rfind("."):].lower() if "." in rel else ""
+                    return self._send(
+                        200, data, CONTENT_TYPES.get(
+                            ext, "application/octet-stream"),
+                        cache="no-cache" if rel == "index.html"
+                        else IMMUTABLE)
                 if p == ["hello"]:
                     return self._send(200, srv.hello())
                 root = srv._root()
@@ -535,12 +563,43 @@ class LapseerServer:
         if not self._try_bind():
             threading.Thread(target=self._retry, daemon=True).start()
 
+    # -- the page ----------------------------------------------------------
+
+    def web(self) -> dict | None:
+        """The installed page's manifest, re-read when the file changes (an
+        update swaps the whole folder), or None with no page installed."""
+        if not self._web_dir:
+            return None
+        try:
+            st = (Path(self._web_dir) / "manifest.json").stat()
+            key = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+        except OSError:
+            return None
+        with self._web_lock:
+            if self._web_cache[0] != key:
+                self._web_cache = (key, lapseer_web.read_install(
+                    self._web_dir, verify=False))
+            return self._web_cache[1]
+
+    def web_file(self, path: str) -> bytes | None:
+        """A file of the installed page, only by a path its manifest lists
+        and only while its bytes are still the ones listed. The request's
+        path is looked up, never joined onto a folder."""
+        m = self.web()
+        f = next((f for f in m["files"] if f["path"] == path), None)             if m else None
+        if f is None:
+            return None
+        try:
+            data = Path(self._web_dir).joinpath(
+                *f["path"].split("/")).read_bytes()
+        except OSError:
+            return None
+        if len(data) != f["size"] or                 hashlib.sha256(data).hexdigest() != f["sha256"]:
+            return None
+        return data
+
     def page(self) -> bytes:
-        if self._web_dir:
-            index = Path(self._web_dir) / "index.html"
-            if index.is_file():
-                return index.read_bytes()
-        return PLACEHOLDER.encode()
+        return self.web_file("index.html") or PLACEHOLDER.encode()
 
     def _try_bind(self) -> bool:
         with self._bind_lock:
