@@ -260,16 +260,17 @@ def test_the_app_reads_every_compounds_section_and_stops_at_the_last():
         "FRONT": {"PRESSURE_IDEAL": 32, "NAME": "70's Slicks",
                   "SHORT_NAME": "V70"},
         "REAR": {"PRESSURE_IDEAL": 33},
-        "FRONT_1": {"PRESSURE_IDEAL": 30},
+        # A rear-only ideal is still a compound, and not the end of the list.
+        "FRONT_1": {"NAME": "Rear only"},
         "REAR_1": {"PRESSURE_IDEAL": 31},
-        # No FRONT_2: the list ends here, whatever follows.
+        # No FRONT_2 or REAR_2: the list ends here, whatever follows.
         "FRONT_3": {"PRESSURE_IDEAL": 99},
     }
     lua, api, _ = lua_harness.load(rec)
     # Through the app's own JSON, so what is checked is what gets posted.
     got = json.loads(lua.globals().JSON.stringify(api.readTyreIdeals()))
-    assert [(g["index"], g["front"], g["rear"]) for g in got] == \
-        [(0, 32, 33), (1, 30, 31)], got
+    assert [(g["index"], g.get("front"), g["rear"]) for g in got] == \
+        [(0, 32, 33), (1, None, 31)], got
     assert got[0]["short_name"] == "V70", got
 
 
@@ -383,6 +384,30 @@ def test_the_live_target_follows_ideals_that_arrive_after_the_last_lap():
     assert got["before"]["tyre_pressure_target"]["available"] is False, got
     after = got["after"]["tyre_pressure_target"]
     assert after["available"] and after["laps"] == [3, 4, 5], after
+
+
+
+def test_a_lap_with_no_measured_setup_is_not_given_the_current_compound():
+    """Laps run before any setup report say nothing about which compound
+    they were on: the session's later COMPOUND may be a change of tyres.
+    With three compounds in the file there is no honest comparison, but the
+    car on track now is on the reported one."""
+    snapshot = "db.store_setup_snapshot(conn, sid, car, spin)\n"
+    probe = (_TOOLS_PROBE.replace(snapshot, "", 1)
+             .replace('"max": 0, "step": 1, "value": 0}',
+                      '"max": 2, "step": 1, "value": 1}', 1)
+             .replace('[{"index": 0, "name": "70\'s Slicks",\n'
+                      '                                  "front": 32.0,'
+                      ' "rear": 33.0}]', repr(THREE_COMPOUNDS), 1))
+    ids_line = probe[probe.index("ids = ["):]
+    ids_line = ids_line[:ids_line.index("\n") + 1]
+    probe = probe.replace(ids_line, ids_line + snapshot, 1)
+    assert repr(THREE_COMPOUNDS) in probe and snapshot in probe
+    got = _run_probe(probe)
+    assert got["live"]["tyre_pressure_ideal"]["compound"] == "Street", got
+    assert got["summary"] is None, got
+    assert got["stint"]["available"] is False, got
+    assert "3 compounds" in got["stint"]["why"], got
 
 
 if __name__ == "__main__":

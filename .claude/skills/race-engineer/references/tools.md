@@ -75,7 +75,8 @@ file's PRESSURE_IDEAL for the fitted compound (`delta`, + over), and
 `tyre_pressure_target` gives the cold `change` per wheel that would put the
 settled hot pressure (stint lap 3 on) on it, with `suggested_cold` on the
 setup's steps when the laps' cold pressure was measured (`cold_unknown`
-when it was not). Quote it as "the tyre file's ideal": nothing has shown
+when it was not, `why_no_cold` on a wheel whose setup stores clicks rather
+than psi). Quote it as "the tyre file's ideal": nothing has shown
 it is the fastest pressure for this driver. A `note` means the setup's
 range stopped the suggestion short of the ideal.
 

@@ -94,18 +94,20 @@ function liveTiles(l){
     `<span>${w.toUpperCase()} ${p[w].toFixed(1)}${off(w)} / ${c[w].toFixed(1)}</span>`).join("")}</div>`,
     ideals));
   // The cold pressure that would put the settled hot one on the ideal; the
-  // change alone when the cold these laps ran on was not measured.
+  // change alone, on every wheel so the two never mix, when any wheel's cold
+  // pressure is not known in psi.
   const tgt = l.tyre_pressure_target;
   if (tgt && tgt.available) {
-    const cell = w => {
-      const r = tgt.per_wheel[w] || {};
-      if (r.suggested_cold != null) return `${r.suggested_cold}`;
+    const rows = WHEELS.map(w => tgt.per_wheel[w] || {});
+    const cold = rows.every(r => r.change == null || r.suggested_cold != null);
+    const cell = r => {
+      if (cold && r.suggested_cold != null) return `${r.suggested_cold}`;
       if (r.change != null) return `${r.change > 0 ? "+" : ""}${r.change.toFixed(1)}`;
       return "-";
     };
     const laps = tgt.laps.length > 1 ? `laps ${tgt.laps[0]}-${tgt.laps[tgt.laps.length - 1]}` : `lap ${tgt.laps[0]}`;
-    t.push(tile(tgt.cold_unknown ? "Cold change for ideal" : "Cold for ideal",
-      `<div class="tyres">${WHEELS.map(w => `<span>${w.toUpperCase()} ${esc(cell(w))}</span>`).join("")}</div>`,
+    t.push(tile(cold ? "Cold for ideal" : "Cold change for ideal",
+      `<div class="tyres">${WHEELS.map((w, i) => `<span>${w.toUpperCase()} ${esc(cell(rows[i]))}</span>`).join("")}</div>`,
       "tyre file's ideal · " + laps));
   }
   t.push(tile("Air / road", l.air_temp + "° / " + l.road_temp + "°", esc(l.tyre_compound || "")));

@@ -842,7 +842,7 @@ end
 --
 -- Every compound, not just the fitted one: the server matches each lap to
 -- the compound its setup's COMPOUND entry says it ran on. Stops at the first
--- compound with no front ideal.
+-- compound with no ideal on either axle.
 local MAX_TYRE_COMPOUNDS = 32
 
 local function iniNumber(ini, section, key)
@@ -867,11 +867,12 @@ local function readTyreIdeals()
     for i = 0, MAX_TYRE_COMPOUNDS - 1 do
       local suffix = i == 0 and '' or ('_' .. i)
       local front = iniNumber(ini, 'FRONT' .. suffix, 'PRESSURE_IDEAL')
-      if not front then break end
+      local rear = iniNumber(ini, 'REAR' .. suffix, 'PRESSURE_IDEAL')
+      if not front and not rear then break end
       out[#out + 1] = {
         index = i,
         front = front,
-        rear = iniNumber(ini, 'REAR' .. suffix, 'PRESSURE_IDEAL'),
+        rear = rear,
         name = iniText(ini, 'FRONT' .. suffix, 'NAME'),
         short_name = iniText(ini, 'FRONT' .. suffix, 'SHORT_NAME'),
       }

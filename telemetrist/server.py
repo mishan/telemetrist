@@ -924,8 +924,10 @@ def _pressure_laps(sid: int, car: str, laps: list[dict]) -> list[dict]:
     """Laps as pressures.cold_target reads them, oldest first.
 
     The cold pressure and the compound come from the lap's own measured
-    setup when it has one ("measured"); otherwise from whatever the session
-    last reported ("session_last_seen"), which may postdate the lap.
+    setup when it has one ("measured"). Otherwise the cold pressure is
+    whatever the session last reported ("session_last_seen"), which may
+    postdate the lap, and the compound is unknown: a later report may be a
+    change of tyres.
     """
     laps = sorted(laps, key=lambda l: (l.get("lap_number") or 0, l["id"]))
     hot = db.lap_mean_pressures(_conn, [l["id"] for l in laps])
@@ -935,10 +937,10 @@ def _pressure_laps(sid: int, car: str, laps: list[dict]) -> list[dict]:
     ranges = db.pressure_ranges(_conn, car)
     out = []
     for lap in laps:
-        values = by_fp.get(lap.get("setup_fp") or "")
-        source = "measured" if values else (
+        measured = by_fp.get(lap.get("setup_fp") or "")
+        source = "measured" if measured else (
             "session_last_seen" if last_seen else None)
-        values = values or last_seen or {}
+        values = measured or last_seen or {}
         cold = {}
         for w in pressures.WHEELS:
             name = pressures.SETUP_NAME[w]
@@ -948,7 +950,7 @@ def _pressure_laps(sid: int, car: str, laps: list[dict]) -> list[dict]:
         out.append({**{k: lap.get(k) for k in (
                         "lap_number", "out_lap", "pitted", "outlier",
                         "complete")},
-                    "compound": values.get("COMPOUND"),
+                    "compound": (measured or {}).get("COMPOUND"),
                     "hot": hot.get(lap["id"], {}),
                     "cold": cold, "cold_source": source})
     return out
@@ -2164,8 +2166,7 @@ def _lap_vs_ideal(lap: dict, tyres: dict) -> dict | None:
     """The lap's mean hot pressure per wheel against the tyre file's ideal
     for the compound it ran on; None when that ideal is not known."""
     values = db.setup_fingerprint_values(
-        _conn, [lap.get("setup_fp")]).get(lap.get("setup_fp") or "") \
-        or db.setup_values(_conn, lap["session_id"])
+        _conn, [lap.get("setup_fp")]).get(lap.get("setup_fp") or "") or {}
     ideal, _ = pressures.ideal_for_compound(
         db.tyre_ideals(_conn, lap["car"]), values.get("COMPOUND"))
     if not ideal:
