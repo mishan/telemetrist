@@ -20,7 +20,7 @@ from . import analysis
 from .sims import calibration
 
 # Bump when the schema changes and add a matching step in _migrate().
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 # How many wheels have to be off the valid surface before a lap counts as
 # having exceeded track limits. Four is the count AC itself treats as
@@ -308,6 +308,23 @@ CREATE TABLE IF NOT EXISTS setup_ranges (
     updated_at REAL NOT NULL,
     items_json TEXT,                -- the screen's text per setting, or NULL
     PRIMARY KEY (car, name)
+);
+
+-- The hot pressure each compound's tyre file names as ideal: PRESSURE_IDEAL
+-- in tyres.ini, read in the game through CSP because data.acd is encrypted
+-- for paid mods. Per car like setup_ranges, since it is the car's, and per
+-- compound because a car's soft and hard can differ: index 0 is [FRONT] and
+-- [REAR], index n is [FRONT_n] and [REAR_n], the same index the setup's
+-- COMPOUND entry stores. Either axle may be NULL when its file had none.
+CREATE TABLE IF NOT EXISTS tyre_ideals (
+    car TEXT NOT NULL,
+    compound_index INTEGER NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    short_name TEXT NOT NULL DEFAULT '',
+    front_psi REAL,
+    rear_psi REAL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (car, compound_index)
 );
 
 -- What the setup screen ACTUALLY shows for a stored value, observed rather
@@ -778,6 +795,9 @@ def _migrate(conn) -> list[str]:
         if _add_column(conn, "setup_ranges", "items_json", "TEXT"):
             log.append("setup_ranges.items_json added; the screen's text "
                        "arrives with the next setup report")
+
+    # v25 added tyre_ideals, a new table only -- CREATE TABLE IF NOT EXISTS
+    # covers it, so there is no ALTER step.
 
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
@@ -1608,6 +1628,59 @@ def setup_ranges(conn, car: str) -> dict:
             for r in rows}
 
 
+def store_tyre_ideals(conn, car: str, ideals: list[dict],
+                      now: float | None = None) -> int:
+    """Replace a car's tyre-file ideals with what the game just read.
+
+    Whole-car replace rather than upsert: the list is everything the car's
+    tyres.ini holds, so a compound that is no longer there must not linger
+    and be matched against a lap. An empty list stores nothing and erases
+    nothing -- a read that failed is not evidence the file is empty.
+    Returns how many compounds were stored.
+    """
+    car = (car or "").strip()
+    if not car or not ideals:
+        return 0
+    now = time.time() if now is None else now
+    conn.execute("DELETE FROM tyre_ideals WHERE car = ?", (car,))
+    conn.executemany(
+        "INSERT OR REPLACE INTO tyre_ideals (car, compound_index, name,"
+        " short_name, front_psi, rear_psi, updated_at)"
+        " VALUES (?,?,?,?,?,?,?)",
+        [(car, i["index"], i.get("name") or "", i.get("short_name") or "",
+          i.get("front"), i.get("rear"), now) for i in ideals])
+    conn.commit()
+    return len(ideals)
+
+
+def tyre_ideals(conn, car: str) -> list[dict]:
+    """The car's compounds as tyres.ini lists them, by index; [] if unread."""
+    rows = conn.execute(
+        "SELECT compound_index, name, short_name, front_psi, rear_psi"
+        " FROM tyre_ideals WHERE car = ? ORDER BY compound_index",
+        ((car or "").strip(),))
+    return [{"index": r["compound_index"], "name": r["name"],
+             "short_name": r["short_name"], "front": r["front_psi"],
+             "rear": r["rear_psi"]} for r in rows]
+
+
+def pressure_ranges(conn, car: str) -> dict:
+    """{PRESSURE_LF..: {min, max, step, clicks}} as the game reports them.
+
+    `clicks` true when the game says the stored number is a click index
+    rather than psi; then nothing here can turn it into a pressure.
+    """
+    rows = conn.execute(
+        "SELECT name, min_value, max_value, step, show_clicks_mode"
+        " FROM setup_ranges WHERE car = ? AND name IN"
+        " ('PRESSURE_LF', 'PRESSURE_RF', 'PRESSURE_LR', 'PRESSURE_RR')",
+        (car,))
+    return {r["name"]: {"min": r["min_value"], "max": r["max_value"],
+                        "step": 1.0 if r["step"] is None else r["step"],
+                        "clicks": bool(r["show_clicks_mode"])}
+            for r in rows}
+
+
 def record_display_observation(conn, car: str, name: str, stored: float,
                                displayed: float, units: str = "",
                                source: str = "driver") -> None:
@@ -2043,6 +2116,24 @@ def get_samples(conn, lap_id: int) -> list[dict]:
 
 
 WEAR_COLUMNS = ("wear_fl", "wear_fr", "wear_rl", "wear_rr")
+
+
+def lap_mean_pressures(conn, lap_ids: list[int]) -> dict:
+    """{lap_id: {wheel: mean hot psi over the lap}}, for laps with samples.
+
+    One aggregate per lap rather than every sample: the live page asks for
+    a stint's worth of these whenever a lap lands.
+    """
+    out: dict = {}
+    for chunk in _id_chunks(list(lap_ids)):
+        rows = conn.execute(
+            "SELECT lap_id, AVG(press_fl) AS fl, AVG(press_fr) AS fr,"
+            " AVG(press_rl) AS rl, AVG(press_rr) AS rr FROM samples"
+            " WHERE lap_id IN (%s) GROUP BY lap_id"
+            % ",".join("?" * len(chunk)), chunk)
+        out.update({r["lap_id"]: {w: r[w] for w in ("fl", "fr", "rl", "rr")}
+                    for r in rows})
+    return out
 
 
 def lap_endpoints(conn, lap_id: int,

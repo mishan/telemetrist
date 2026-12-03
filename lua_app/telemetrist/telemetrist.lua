@@ -833,6 +833,54 @@ local function readFuelBasis()
   return out
 end
 
+-- The hot pressure each compound's tyre file names as ideal.
+--
+-- tyres.ini holds one [FRONT]/[REAR] pair per compound: the first has no
+-- suffix, the n-th (counting from 0) is [FRONT_n]/[REAR_n], the same index
+-- the setup's COMPOUND entry stores. PRESSURE_IDEAL is hot psi. Read through
+-- CSP like fuel_cons.ini, since data.acd is encrypted for paid mods.
+--
+-- Every compound, not just the fitted one: the server matches each lap to
+-- the compound its setup's COMPOUND entry says it ran on. Stops at the first
+-- compound with no front ideal.
+local MAX_TYRE_COMPOUNDS = 32
+
+local function iniNumber(ini, section, key)
+  local v = ini:get(section, key, 0)
+  if type(v) == 'table' then v = v[1] end
+  v = tonumber(v)
+  if v and v > 0 then return v end
+  return nil
+end
+
+local function iniText(ini, section, key)
+  local v = ini:get(section, key, '')
+  if type(v) == 'table' then v = v[1] end
+  return v and tostring(v) or ''
+end
+
+local function readTyreIdeals()
+  local out = {}
+  pcall(function()
+    local ini = ac.INIConfig.carData(0, 'tyres.ini')
+    if not ini then return end
+    for i = 0, MAX_TYRE_COMPOUNDS - 1 do
+      local suffix = i == 0 and '' or ('_' .. i)
+      local front = iniNumber(ini, 'FRONT' .. suffix, 'PRESSURE_IDEAL')
+      if not front then break end
+      out[#out + 1] = {
+        index = i,
+        front = front,
+        rear = iniNumber(ini, 'REAR' .. suffix, 'PRESSURE_IDEAL'),
+        name = iniText(ini, 'FRONT' .. suffix, 'NAME'),
+        short_name = iniText(ini, 'FRONT' .. suffix, 'SHORT_NAME'),
+      }
+    end
+  end)
+  if #out == 0 then return nil end
+  return out
+end
+
 local function setupFingerprint(spinners)
   local parts = {}
   for _, s in ipairs(spinners) do
@@ -863,7 +911,8 @@ local function postSetup()
     JSON.stringify{ car = ac.getCarID and ac.getCarID(0) or '',
                     spinners = spinners, state = state, reason = reason,
                     track_length_m = fuel.track_length_m,
-                    km_per_liter = fuel.km_per_liter },
+                    km_per_liter = fuel.km_per_liter,
+                    tyre_ideals = readTyreIdeals() },
     function(err, response)
       setupBusy = false
       local outcome = classifyReply(err, response)
@@ -1081,6 +1130,7 @@ script.__test = {
   isOnlineSession = function() return isOnlineSession() end,
   clamp = function(...) return clamp(...) end,
   num = function(...) return num(...) end,
+  readTyreIdeals = function() return readTyreIdeals() end,
   state = function()
     return {
       suspNote = suspNote,

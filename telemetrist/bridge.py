@@ -213,6 +213,40 @@ def _opt_int(raw, lo: int, hi: int) -> int | None:
     return int(val)
 
 
+# tyres.ini sections a car can hold: [FRONT] plus [FRONT_1].. The app stops
+# reading at the first missing one; this only bounds a confused client.
+MAX_TYRE_COMPOUNDS = 32
+# Hot psi a tyre file could plausibly name as ideal. Wide; the point is to
+# refuse kPa, bar, or a zero that means "not there".
+IDEAL_PSI_RANGE = (5.0, 100.0)
+
+
+def _tyre_ideals(raw) -> list[dict]:
+    """The app's tyres.ini read, one entry per compound, bounded.
+
+    An entry is dropped when its index is not an index or neither axle has
+    a plausible pressure; a duplicate index keeps its first. Never raises:
+    the ideals ride along with the setup report, which must not fail for
+    them.
+    """
+    if not isinstance(raw, list):
+        return []
+    out, seen = [], set()
+    for entry in raw[:MAX_TYRE_COMPOUNDS]:
+        if not isinstance(entry, dict):
+            continue
+        index = _opt_int(entry.get("index"), 0, MAX_TYRE_COMPOUNDS - 1)
+        front = _opt_float(entry.get("front"), *IDEAL_PSI_RANGE)
+        rear = _opt_float(entry.get("rear"), *IDEAL_PSI_RANGE)
+        if index is None or index in seen or (front is None and rear is None):
+            continue
+        seen.add(index)
+        out.append({"index": index, "front": front, "rear": rear,
+                    "name": str(entry.get("name") or "")[:64],
+                    "short_name": str(entry.get("short_name") or "")[:16]})
+    return out
+
+
 # Bounds for the optional rival fields. Lap times: 24h in ms is far past
 # anything real while still being a value SQLite can hold comfortably.
 MAX_LAP_MS = 24 * 60 * 60 * 1000
@@ -912,11 +946,14 @@ class Bridge:
                             _opt_float(body.get("track_length_m"),
                                        100, 100_000),
                             _opt_float(body.get("km_per_liter"), 0.1, 100))
+                        ideals = db.store_tyre_ideals(
+                            conn, car, _tyre_ideals(body.get("tyre_ideals")))
                     finally:
                         conn.close()
                     return self._send(200, {"ok": True, "session_id": sid,
                                             "car": car, "skipped": skipped,
-                                            "fuel_basis": bool(fuel), **n})
+                                            "fuel_basis": bool(fuel),
+                                            "tyre_ideals": ideals, **n})
 
                 if self.path == "/ack":
                     try:
