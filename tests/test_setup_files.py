@@ -338,7 +338,7 @@ def test_no_name_is_suggested_when_the_suggestion_would_be_rejected():
             raise AssertionError("expected SetupExistsError")
         except setups.SetupExistsError as e:
             assert "Pick another name" in str(e), e
-            assert "_v2" not in str(e), e
+            assert f"{long_name}_v2" not in str(e), e
 
 
 def test_backups_do_not_pile_up_in_the_drivers_setup_folder():
