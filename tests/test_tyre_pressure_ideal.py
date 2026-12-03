@@ -360,7 +360,29 @@ def test_the_tools_carry_the_ideal_and_the_target():
     assert live["tyre_pressure_target"]["per_wheel"]["fl"]["change"] == -2.5
     # Another car's live numbers are not this session's.
     assert got["other_car"] == {}, got
-    print(f"  lap +2.5/+1.5 over; cold 24 -> 22 front, 23 rear")
+    print("  lap +2.5/+1.5 over; cold 24 -> 22 front, 23 rear")
+
+
+
+def test_the_live_target_follows_ideals_that_arrive_after_the_last_lap():
+    """The app sends the ideals with a setup report, which can land after
+    the session's laps: the pit wall must not keep the old answer until
+    another lap does."""
+    probe = _TOOLS_PROBE.replace(
+        "db.store_tyre_ideals(", "ideals = lambda: db.store_tyre_ideals(", 1)
+    probe = probe[:probe.index("summary = ")] + (
+        "before = server._live_pressures(snap)\n"
+        "ideals()\n"
+        "print(json.dumps({'before': before,"
+        " 'after': server._live_pressures(snap)}))\n")
+    probe = probe.replace("ids = [", "snap = {'sim': 'ac', 'car': car,"
+                          " 'track': 'fuji', 'track_config': '',"
+                          " 'tyre_pressures_psi': dict.fromkeys("
+                          "('fl', 'fr', 'rl', 'rr'), 34.0)}\nids = [", 1)
+    got = _run_probe(probe)
+    assert got["before"]["tyre_pressure_target"]["available"] is False, got
+    after = got["after"]["tyre_pressure_target"]
+    assert after["available"] and after["laps"] == [3, 4, 5], after
 
 
 if __name__ == "__main__":

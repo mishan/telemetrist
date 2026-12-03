@@ -960,7 +960,8 @@ def _pressure_target(sid: int, car: str, laps: list[dict]) -> dict:
                                  db.pressure_ranges(_conn, car))
 
 
-# (session, newest lap id) -> the live target; recomputed when a lap lands.
+# (session, newest lap id, ideals, setup) -> the live target; recomputed
+# when a lap lands or a setup report brings new ideals or values.
 _live_target: dict = {}
 
 
@@ -973,9 +974,8 @@ def _live_pressures(snap: dict) -> dict:
     if not _same_session(session, snap):
         return {}
     car = session["car"]
-    ideal, why = pressures.ideal_for_compound(
-        db.tyre_ideals(_conn, car),
-        db.setup_values(_conn, sid).get("COMPOUND"))
+    ideals, values = db.tyre_ideals(_conn, car), db.setup_values(_conn, sid)
+    ideal, why = pressures.ideal_for_compound(ideals, values.get("COMPOUND"))
     out = {}
     if ideal:
         out["tyre_pressure_ideal"] = {
@@ -985,7 +985,8 @@ def _live_pressures(snap: dict) -> dict:
     else:
         out["tyre_pressure_ideal"] = {"available": False, "why": why}
     laps = db.list_laps(_conn, sid, limit=None)
-    key = (sid, max((l["id"] for l in laps), default=None))
+    key = (sid, max((l["id"] for l in laps), default=None), repr(ideals),
+           repr(sorted(values.items())))
     if key not in _live_target:
         _live_target.clear()
         _live_target[key] = _pressure_target(sid, car, laps)
@@ -2163,7 +2164,8 @@ def _lap_vs_ideal(lap: dict, tyres: dict) -> dict | None:
     """The lap's mean hot pressure per wheel against the tyre file's ideal
     for the compound it ran on; None when that ideal is not known."""
     values = db.setup_fingerprint_values(
-        _conn, [lap.get("setup_fp")]).get(lap.get("setup_fp") or "")         or db.setup_values(_conn, lap["session_id"])
+        _conn, [lap.get("setup_fp")]).get(lap.get("setup_fp") or "") \
+        or db.setup_values(_conn, lap["session_id"])
     ideal, _ = pressures.ideal_for_compound(
         db.tyre_ideals(_conn, lap["car"]), values.get("COMPOUND"))
     if not ideal:

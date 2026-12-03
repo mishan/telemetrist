@@ -108,7 +108,8 @@ def snap_to_setup(psi: float, rng: dict | None) -> tuple:
     lo, hi, step = rng["min"], rng["max"], rng.get("step") or 0
     # Half a step rounds up, every time: round() sends halves to the even
     # step, so 22.5 and 23.5 would go opposite ways.
-    value = lo + math.floor((psi - lo) / step + 0.5) * step if step > 0         else psi
+    value = lo + math.floor((psi - lo) / step + 0.5) * step if step > 0 \
+        else psi
     note = None
     if value < lo:
         value, note = lo, (f"held at the setup's minimum, {lo:g}: the ideal "
