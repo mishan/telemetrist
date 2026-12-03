@@ -81,8 +81,35 @@ function liveTiles(l){
   t.push(tile("Fuel", l.fuel_l + " L", f ? `<span class="${cls}">${esc(f.verdict)}</span>` +
     (f.margin_laps != null ? ` · ${f.margin_laps > 0 ? "+" : ""}${f.margin_laps} laps` : "") : ""));
   const p = l.tyre_pressures_psi, c = l.tyre_core_temps_c;
+  // Hot psi against the tyre file's ideal: within half a psi reads as on it.
+  const ideal = l.tyre_pressure_ideal || {};
+  const off = w => {
+    const v = ideal[w];
+    if (!v) return "";
+    const cls = Math.abs(v.delta) <= 0.5 ? "ok" : Math.abs(v.delta) <= 1.5 ? "tight" : "short";
+    return ` <span class="${cls}">${v.delta > 0 ? "+" : ""}${v.delta.toFixed(1)}</span>`;
+  };
+  const ideals = ideal.fl && ideal.rl ? `ideal ${ideal.fl.ideal} / ${ideal.rl.ideal} hot (tyre file)` : "";
   t.push(tile("Tyres psi / °C", `<div class="tyres">${WHEELS.map(w =>
-    `<span>${w.toUpperCase()} ${p[w].toFixed(1)} / ${c[w].toFixed(1)}</span>`).join("")}</div>`));
+    `<span>${w.toUpperCase()} ${p[w].toFixed(1)}${off(w)} / ${c[w].toFixed(1)}</span>`).join("")}</div>`,
+    ideals));
+  // The cold pressure that would put the settled hot one on the ideal; the
+  // change alone, on every wheel so the two never mix, when any wheel's cold
+  // pressure is not known in psi.
+  const tgt = l.tyre_pressure_target;
+  if (tgt && tgt.available) {
+    const rows = WHEELS.map(w => tgt.per_wheel[w] || {});
+    const cold = rows.every(r => r.change == null || r.suggested_cold != null);
+    const cell = r => {
+      if (cold && r.suggested_cold != null) return `${r.suggested_cold}`;
+      if (r.change != null) return `${r.change > 0 ? "+" : ""}${r.change.toFixed(1)}`;
+      return "-";
+    };
+    const laps = tgt.laps.length > 1 ? `laps ${tgt.laps[0]}-${tgt.laps[tgt.laps.length - 1]}` : `lap ${tgt.laps[0]}`;
+    t.push(tile(cold ? "Cold for ideal" : "Cold change for ideal",
+      `<div class="tyres">${WHEELS.map((w, i) => `<span>${w.toUpperCase()} ${esc(cell(rows[i]))}</span>`).join("")}</div>`,
+      "tyre file's ideal · " + laps));
+  }
   t.push(tile("Air / road", l.air_temp + "° / " + l.road_temp + "°", esc(l.tyre_compound || "")));
   return t.join("");
 }

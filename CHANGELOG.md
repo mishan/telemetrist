@@ -38,6 +38,17 @@ and the setup files may still change between minor versions.
 - `list_rivals` says whether each rival's best laps were driven alone or
   in a tow: "solo", "towed" or "pushed" by a car within 60 m, with the
   typical gap and who it was, the driver's own car included.
+- Hot tyre pressures against the tyre file's ideal. The in-game app reads
+  PRESSURE_IDEAL for every compound from the car's tyres.ini, through CSP
+  so an encrypted data.acd is no obstacle, and the server matches each lap
+  to the compound it ran on. `live_snapshot` and the pit wall show each
+  wheel's hot pressure, the ideal and the difference; `lap_summary` gives
+  the lap's difference; `live_snapshot` and each stint in `stint_wear`
+  give the cold change per wheel that would bring the settled hot pressure
+  (lap 3 of a stint on) to the ideal, and the cold pressure itself, on the
+  setup's steps and inside its range, when the laps' cold pressure was
+  measured. It is the tyre file's ideal, not a claim about lap time.
+  Needs the updated in-game app.
 
 ### Fixed
 

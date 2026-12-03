@@ -187,6 +187,10 @@ class Recorder:
         # Per-car field overrides for ac.getCar(i), read on every call, so a
         # test can move an opponent round the lap between samples.
         self.cars = {}
+        # The car's data files as ac.INIConfig.carData(0, name) reads them:
+        # {file name: {section: {key: value}}}. A file, section or key not
+        # here reads as the default the app passed, as CSP's does.
+        self.ini_files = {}
 
 
 def load(rec: Recorder = None, patch_version="0.2.11"):
@@ -310,6 +314,8 @@ def load(rec: Recorder = None, patch_version="0.2.11"):
         "version": lambda: patch_version,
         "stringify": _json_stringify,
         "parse": _json_parse,
+        "ini_get": lambda name, section, key: rec.ini_files.get(
+            str(name), {}).get(str(section), {}).get(str(key)),
     })
     g._physics_available = rec.physics_available
 
@@ -343,6 +349,15 @@ def load(rec: Recorder = None, patch_version="0.2.11"):
         warn = function(s) py.warn(s) end,
         getPatchVersion = function() return py.version() end,
         getPatchVersionCode = function() return 2711 end,
+        INIConfig = {
+          carData = function(_car, name)
+            return { get = function(_self, section, key, default)
+              local v = py.ini_get(name, section, key)
+              if v == nil then return default end
+              return v
+            end }
+          end,
+        },
         StructItem = setmetatable({}, {__index = function()
           return function() return 0 end end}),
       }

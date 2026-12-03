@@ -53,7 +53,7 @@ except ImportError:  # mcp SDK 1.x
 
 from . import analysis, config, db, line_map, retention  # noqa: E402
 from . import circuit, places, setups, supervisor, suspension  # noqa: E402
-from . import guide, lapseer, lapseer_web, sims, turns, update  # noqa: E402
+from . import guide, lapseer, lapseer_web, pressures, sims, turns, update  # noqa: E402
 from .collector import Collector  # noqa: E402
 from .sims.base import WHEELS  # noqa: E402
 
@@ -825,6 +825,11 @@ def _live(dash: bool = False) -> dict:
         fuel = None
     if fuel:
         payload["fuel_to_finish"] = fuel
+    try:
+        with _conn_lock:
+            payload.update(_live_pressures(payload))
+    except Exception:  # noqa: BLE001 - not worth failing the snapshot over
+        pass
     if driving:
         try:
             with _conn_lock:
@@ -912,6 +917,82 @@ def _fuel_to_finish(snap: dict) -> dict | None:
         elif rate is None:
             out["note"] = ("the game's fuel-usage multiplier was not read, "
                            "so this assumes normal consumption")
+    return out
+
+
+def _pressure_laps(sid: int, car: str, laps: list[dict]) -> list[dict]:
+    """Laps as pressures.cold_target reads them, oldest first.
+
+    The cold pressure and the compound come from the lap's own measured
+    setup when it has one ("measured"). Otherwise the cold pressure is
+    whatever the session last reported ("session_last_seen"), which may
+    postdate the lap, and the compound is unknown: a later report may be a
+    change of tyres.
+    """
+    laps = sorted(laps, key=lambda l: (l.get("lap_number") or 0, l["id"]))
+    hot = db.lap_mean_pressures(_conn, [l["id"] for l in laps])
+    by_fp = db.setup_fingerprint_values(
+        _conn, [l.get("setup_fp") for l in laps])
+    last_seen = db.setup_values(_conn, sid)
+    ranges = db.pressure_ranges(_conn, car)
+    out = []
+    for lap in laps:
+        measured = by_fp.get(lap.get("setup_fp") or "")
+        source = "measured" if measured else (
+            "session_last_seen" if last_seen else None)
+        values = measured or last_seen or {}
+        cold = {}
+        for w in pressures.WHEELS:
+            name = pressures.SETUP_NAME[w]
+            # A click index is not a pressure.
+            clicks = ranges.get(name, {}).get("clicks")
+            cold[w] = None if clicks else values.get(name)
+        out.append({**{k: lap.get(k) for k in (
+                        "lap_number", "out_lap", "pitted", "outlier",
+                        "complete")},
+                    "compound": (measured or {}).get("COMPOUND"),
+                    "hot": hot.get(lap["id"], {}),
+                    "cold": cold, "cold_source": source})
+    return out
+
+
+def _pressure_target(sid: int, car: str, laps: list[dict]) -> dict:
+    return pressures.cold_target(_pressure_laps(sid, car, laps),
+                                 db.tyre_ideals(_conn, car),
+                                 db.pressure_ranges(_conn, car))
+
+
+# (session, newest lap id, ideals, setup) -> the live target; recomputed
+# when a lap lands or a setup report brings new ideals or values.
+_live_target: dict = {}
+
+
+def _live_pressures(snap: dict) -> dict:
+    """The tyre file's ideal against the live hot pressures, and the cold
+    change from this session's settled laps. {} when this session is not
+    the one being driven."""
+    sid = _active_session()
+    session = db.get_session(_conn, sid) if sid else None
+    if not _same_session(session, snap):
+        return {}
+    car = session["car"]
+    ideals, values = db.tyre_ideals(_conn, car), db.setup_values(_conn, sid)
+    ideal, why = pressures.ideal_for_compound(ideals, values.get("COMPOUND"))
+    out = {}
+    if ideal:
+        out["tyre_pressure_ideal"] = {
+            "basis": pressures.BASIS,
+            "compound": pressures.compound_label(ideal),
+            **pressures.versus_ideal(snap["tyre_pressures_psi"], ideal)}
+    else:
+        out["tyre_pressure_ideal"] = {"available": False, "why": why}
+    laps = db.list_laps(_conn, sid, limit=None)
+    key = (sid, max((l["id"] for l in laps), default=None), repr(ideals),
+           repr(sorted(values.items())))
+    if key not in _live_target:
+        _live_target.clear()
+        _live_target[key] = _pressure_target(sid, car, laps)
+    out["tyre_pressure_target"] = _live_target[key]
     return out
 
 
@@ -2048,6 +2129,9 @@ def lap_summary(lap_id: int,
     if "error" not in out:
         out["contacts_inferred"] = analysis.compact_contacts(
             db.contacts_inferred(_conn, lap, samples))
+        vs = _lap_vs_ideal(lap, out.get("tyres") or {})
+        if vs:
+            out["pressure_vs_ideal"] = vs
         out["gearing"] = analysis.gearing(
             samples, db.session_limiter_rpm(_conn, lap["session_id"]))
         if detail == "full":
@@ -2076,6 +2160,25 @@ def lap_summary(lap_id: int,
             out["gearing"] = {k: v for k, v in out["gearing"].items()
                               if k in _SUMMARY_GEARING and v is not None}
     return _j(out)
+
+
+def _lap_vs_ideal(lap: dict, tyres: dict) -> dict | None:
+    """The lap's mean hot pressure per wheel against the tyre file's ideal
+    for the compound it ran on; None when that ideal is not known."""
+    values = db.setup_fingerprint_values(
+        _conn, [lap.get("setup_fp")]).get(lap.get("setup_fp") or "") or {}
+    ideal, _ = pressures.ideal_for_compound(
+        db.tyre_ideals(_conn, lap["car"]), values.get("COMPOUND"))
+    if not ideal:
+        return None
+    hot = {w: (tyres.get(w) or {}).get("pressure_avg") for w in WHEELS}
+    vs = pressures.versus_ideal(hot, ideal)
+    if not vs:
+        return None
+    targets = pressures.ideal_by_wheel(ideal)
+    return {"compound": pressures.compound_label(ideal),
+            "ideal": {"front": targets["fl"], "rear": targets["rl"]},
+            "delta": {w: v["delta"] for w, v in vs.items()}}
 
 
 def _gear_options(lap: dict, gearing: dict) -> dict | None:
@@ -2662,6 +2765,9 @@ def stint_wear(session_id: int | None = None,
         report["started_because"] = stint["started_because"]
         report["lap_numbers"] = [e["lap"].get("lap_number")
                                  for e in stint["laps"]]
+        report["pressure_target"] = _pressure_target(
+            sid, stint["laps"][0]["lap"]["car"],
+            [e["lap"] for e in stint["laps"]])
         out["stints"].append(report)
     if not out["stints"]:
         out["error"] = (f"session {sid} has laps, but every one of them is a "

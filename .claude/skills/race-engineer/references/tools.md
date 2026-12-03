@@ -70,6 +70,15 @@ call ("enough to the flag, 1.5 laps spare"; "short by half a lap").
 (three or more, `measured_laps`); "nominal" is the car's rated
 consumption, which traffic and lifting move. "tight" is under 0.6 laps
 spare: on a nominal basis, say that the real burn is not yet known.
+`tyre_pressure_ideal` sets each wheel's hot pressure against the tyre
+file's PRESSURE_IDEAL for the fitted compound (`delta`, + over), and
+`tyre_pressure_target` gives the cold `change` per wheel that would put the
+settled hot pressure (stint lap 3 on) on it, with `suggested_cold` on the
+setup's steps when the laps' cold pressure was measured (`cold_unknown`
+when it was not, `why_no_cold` on a wheel whose setup stores clicks rather
+than psi). Quote it as "the tyre file's ideal": nothing has shown
+it is the fastest pressure for this driver. A `note` means the setup's
+range stopped the suggestion short of the ideal.
 
 **`list_sessions()`** -- id, car, track, lap count, best time. Every tool
 that reports a position adds meters and a `where` beside it, and says
@@ -377,6 +386,8 @@ other things. A steady wear rate is not a tyre going off; only a rising
 rate is. A session is not a stint, which is why it segments: differencing
 the first set's start against the last set's end can call a healthy tyre
 gone. AC counts remaining down from 100; `used` counts up.
+Each stint carries `pressure_target`, the same cold change as
+`live_snapshot`'s, worked out from that stint's settled laps.
 
 **`fuel_plan(race_laps, stops, session_id, liters_per_lap)`** -- the burn
 per lap is, in order: `liters_per_lap` when passed (the in-game
