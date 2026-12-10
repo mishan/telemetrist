@@ -3244,6 +3244,8 @@ def compare_runs(baseline_laps: str | int | list[int] | None = None,
             s = analysis.lap_summary(lap, samples, ref,
                                      reference_laps=ref_detail["laps"],
                                      reference_spread_g=ref_detail["spread_g"])
+            if not _has_tyres(db.session_sim(_conn, lap["session_id"])):
+                s.pop("tyres", None)
             # Front load transfer lives in the suspension block and is the
             # quietest channel we have, so it is worth the extra query --
             # it resolves changes lap time cannot see.

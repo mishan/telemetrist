@@ -331,7 +331,8 @@ class Reader:
         # positions, steering and g already have AC's signs. These are the
         # signs the analysis and the maps assume, checked on a recorded
         # stage.
-        heading = math.atan2(-fx, fz) if fx is not None and fz else None
+        heading = (math.atan2(-fx, fz)
+                   if fx is not None and fz is not None else None)
         pitch = (-math.asin(max(-1.0, min(1.0, p[PITCH_Y])))
                  if p[PITCH_Y] is not None else None)
         roll = (math.asin(max(-1.0, min(1.0, p[ROLL_Y])))

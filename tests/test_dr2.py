@@ -6,9 +6,12 @@ recording of the game: a 7.84 km stage driven start to finish in 6:18.928 as
 the game timed it, then a second run of it paused once and restarted.
 """
 
+import json
 import math
+import os
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -93,6 +96,9 @@ def test_units_and_gears_come_out_as_the_rest_of_the_server_reads_them():
     assert f.speed_kmh == 90.0 and f.rpm == 6500, (f.speed_kmh, f.rpm)
     assert f.gear == -1, "DiRT's reverse is 10"
     assert f.norm_pos == 0.25 and f.lap_time_ms == 5000
+    # A car facing along +x has a forward vector with no z at all.
+    pages.send(_packet(time=1.1, lap_time=5.1, pitch_x=1.0, pitch_z=0.0))
+    assert dr2.Reader(pages).read().heading == -math.pi / 2
     # No tyre channel is a measurement, and the weather is unknown.
     assert dr2.TYRES is False and f.air_temp is None
 
@@ -329,6 +335,73 @@ def test_the_listener_takes_the_games_packets_off_the_port():
         assert dr2.decode(raw)[dr2.SPEED] == 12.5
     finally:
         listener.close()
+
+
+
+_NO_TYRES_PROBE = """
+import json
+from telemetrist import db, server
+from telemetrist.db import SAMPLE_COLUMNS
+
+conn = server._conn
+sid = db.create_session(conn, car="", track="stage 4120 m", track_config="",
+                        tyre_compound="", air_temp=None, road_temp=None,
+                        sim="dr2")
+server._active_session = lambda explicit=None: sid
+
+def lap(n, speed):
+    rows = []
+    for i in range(40):
+        row = dict.fromkeys(SAMPLE_COLUMNS[1:], 0.0)
+        row.update(t_ms=i * 2500, norm_pos=i / 40, speed_kmh=speed + i % 3,
+                   gas=1.0, pos_x=i * 100.0)
+        rows.append(tuple(row[c] for c in SAMPLE_COLUMNS[1:]))
+    return db.store_lap(conn, sid, n, 100000 + n * 300, True, rows)
+
+ids = [lap(n, 100.0 + n) for n in range(1, 9)]
+print(json.dumps({
+    "lap_summary": json.loads(server.lap_summary(ids[-1])),
+    "stint_wear": json.loads(server.stint_wear(sid)),
+    "compare_runs": json.loads(server.compare_runs(ids[:4], ids[4:])),
+}))
+"""
+
+# Where a tool puts tyre readings, at any depth of its answer.
+_TYRE_KEYS = {"tyres", "pressure_target", "pressure_vs_ideal"}
+
+
+def _keys(value):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from _keys(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _keys(v)
+
+
+def test_no_tool_reports_the_zeros_stored_for_tyres_as_readings():
+    """The packet has no tyre data and its laps store zeros in its place;
+    a zero there is not a cold tyre, so no answer may carry one."""
+    with tempfile.TemporaryDirectory() as d:
+        env = dict(os.environ, TELEMETRIST_DATA=d,
+                   TELEMETRIST_BRIDGE_PORT="0",
+                   PYTHONPATH=os.pathsep.join(
+                       [str(Path(__file__).resolve().parent.parent),
+                        os.environ.get("PYTHONPATH", "")]))
+        proc = subprocess.run([sys.executable, "-c", _NO_TYRES_PROBE],
+                              env=env, capture_output=True, text=True,
+                              timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    for tool, out in got.items():
+        assert "error" not in out and out, (tool, out)
+        leaked = _TYRE_KEYS & set(_keys(out))
+        assert not leaked, (tool, leaked)
+    metrics = got["compare_runs"]["metrics"]
+    assert "baseline" in metrics["lap_time_ms"], metrics
+    for key in ("fl_core_temp", "fl_pressure_end"):
+        assert metrics[key]["verdict"] == "not measured", metrics[key]
 
 
 if __name__ == "__main__":
