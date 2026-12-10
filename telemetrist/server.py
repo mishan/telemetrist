@@ -793,8 +793,9 @@ def _live(dash: bool = False) -> dict:
         "track_config": s.track_config,
         "status": f.status,
         "tyre_compound": f.tyre_compound,
-        "air_temp": round(f.air_temp, 1),
-        "road_temp": round(f.road_temp, 1),
+        # None from a game that does not report the weather.
+        "air_temp": None if f.air_temp is None else round(f.air_temp, 1),
+        "road_temp": None if f.road_temp is None else round(f.road_temp, 1),
         "fuel_l": None if f.fuel_l is None else round(f.fuel_l, 1),
         "speed_kmh": round(f.speed_kmh, 1),
         "lap_time": f.clock_text[0],
@@ -808,6 +809,10 @@ def _live(dash: bool = False) -> dict:
         "tyre_core_temps_c": {
             w: round(f.core_temp_c[i], 1) for i, w in enumerate(WHEELS)},
     }
+    if not _has_tyres(sim.name):
+        # The game sends no tyre data; the zeros in its place are not
+        # readings.
+        payload["tyre_pressures_psi"] = payload["tyre_core_temps_c"] = None
     finished = payload.get("finished", False)
     if finished:
         payload["lap_time"] = None
@@ -826,8 +831,9 @@ def _live(dash: bool = False) -> dict:
     if fuel:
         payload["fuel_to_finish"] = fuel
     try:
-        with _conn_lock:
-            payload.update(_live_pressures(payload))
+        if payload["tyre_pressures_psi"] is not None:
+            with _conn_lock:
+                payload.update(_live_pressures(payload))
     except Exception:  # noqa: BLE001 - not worth failing the snapshot over
         pass
     if driving:
@@ -918,6 +924,12 @@ def _fuel_to_finish(snap: dict) -> dict | None:
             out["note"] = ("the game's fuel-usage multiplier was not read, "
                            "so this assumes normal consumption")
     return out
+
+
+def _has_tyres(sim: str) -> bool:
+    """Whether game `sim` reports tyre pressures and temperatures; a game
+    that does not stores zeros in their place (sims.dr2)."""
+    return getattr(sims.GAMES.get(sim), "TYRES", True)
 
 
 def _pressure_laps(sid: int, car: str, laps: list[dict]) -> list[dict]:
@@ -2126,6 +2138,9 @@ def lap_summary(lap_id: int,
         reference_spread_g=ref["spread_g"], turns=cmap["turns"],
         reference_basis="this session's laps, the ones its turn numbers "
                         "were built from")
+    if "error" not in out and not _has_tyres(
+            db.session_sim(_conn, lap["session_id"])):
+        out.pop("tyres", None)
     if "error" not in out:
         out["contacts_inferred"] = analysis.compact_contacts(
             db.contacts_inferred(_conn, lap, samples))
@@ -2765,9 +2780,10 @@ def stint_wear(session_id: int | None = None,
         report["started_because"] = stint["started_because"]
         report["lap_numbers"] = [e["lap"].get("lap_number")
                                  for e in stint["laps"]]
-        report["pressure_target"] = _pressure_target(
-            sid, stint["laps"][0]["lap"]["car"],
-            [e["lap"] for e in stint["laps"]])
+        if _has_tyres(db.session_sim(_conn, sid)):
+            report["pressure_target"] = _pressure_target(
+                sid, stint["laps"][0]["lap"]["car"],
+                [e["lap"] for e in stint["laps"]])
         out["stints"].append(report)
     if not out["stints"]:
         out["error"] = (f"session {sid} has laps, but every one of them is a "

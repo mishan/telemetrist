@@ -62,8 +62,8 @@ SWITCHED_OFF = "recording was switched off by stop_recording"
 class Collector:
     def __init__(self, db_path, sim_info_factory, title="the game"):
         """sim_info_factory: zero-arg callable returning a game reader
-        (sims.ac.Reader, sims.ams2.Reader), raising while the game is not
-        running; `title` names the game in the status.
+        (sims.ac.Reader, sims.ams2.Reader, sims.dr2.Reader), raising while
+        the game is not running; `title` names the game in the status.
 
         Injected so tests can run without Windows/AC. The collector opens its
         own SQLite connection inside its thread; sharing one connection across
