@@ -1,9 +1,10 @@
 """The games the server can read, and what differs between them."""
 
 from .. import config
-from . import ac, ams2
+from . import ac, ams2, dr2
 
-GAMES = {ac.Reader.name: ac, ams2.Reader.name: ams2}
+GAMES = {ac.Reader.name: ac, ams2.Reader.name: ams2,
+         dr2.Reader.name: dr2}
 
 
 def chosen() -> str:

@@ -8,6 +8,7 @@ support for it.
 
     python -m telemetrist.sims.recording record lap.simrec
     python -m telemetrist.sims.recording record lap.simrec --game ams2
+    python -m telemetrist.sims.recording record stage.simrec --game dr2
     python -m telemetrist.sims.recording info lap.simrec
     python -m telemetrist.sims.recording replay lap.simrec --db out.db
     python -m telemetrist.sims.recording trim lap.simrec one.simrec 895 1026
@@ -191,6 +192,11 @@ def replay_into(path, db_path, timeout: float = 600) -> None:
 
 def _game(name: str) -> SimpleNamespace:
     """How to open, scrub and describe one game's pages."""
+    if name == "dr2":
+        from . import dr2
+        return SimpleNamespace(title=dr2.TITLE, open=dr2.Pages,
+                               scrub=dr2.scrub, describe=dr2.describe,
+                               scrubbed=[])
     if name == "ams2":
         from . import ams2
         return SimpleNamespace(title=ams2.TITLE, open=ams2.Pages,
@@ -285,11 +291,14 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="command", required=True)
     rec = sub.add_parser("record", help="record until Ctrl+C")
     rec.add_argument("out", type=Path)
-    rec.add_argument("--hz", type=float, default=25.0)
+    rec.add_argument("--hz", type=float, default=None,
+                     help="reads a second: 25, or 60 for DiRT Rally 2.0, "
+                          "whose packets carry no history")
     rec.add_argument("--keep-names", action="store_true",
                      help="keep drivers' names in the file")
-    rec.add_argument("--game", choices=("ac", "ams2"), default="ac",
-                     help="Assetto Corsa (ac) or Automobilista 2 (ams2)")
+    rec.add_argument("--game", choices=("ac", "ams2", "dr2"), default="ac",
+                     help="Assetto Corsa (ac), Automobilista 2 (ams2) or "
+                          "DiRT Rally 2.0 (dr2)")
     desc = sub.add_parser("info", help="what a recording holds")
     desc.add_argument("file", type=Path)
     rep = sub.add_parser("replay", help="store a recording's laps in a "
@@ -304,7 +313,8 @@ def main(argv: list[str] | None = None) -> int:
     cut.add_argument("end", type=float)
     args = ap.parse_args(argv)
     if args.command == "record":
-        record(args.out, args.hz, args.keep_names, args.game)
+        hz = args.hz or (60.0 if args.game == "dr2" else 25.0)
+        record(args.out, hz, args.keep_names, args.game)
     elif args.command == "replay":
         replay_into(args.file, args.db)
     elif args.command == "trim":

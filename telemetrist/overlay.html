@@ -68,11 +68,11 @@ function show(){
   $("delta").textContent = d == null ? "" : (d > 0 ? "+" : "") + d.toFixed(2);
   $("delta").className = "mid " + (d == null ? "" : d > 0 ? "short" : "ok");
   $("times").innerHTML = l ? "LAST <b>" + (l.last_lap || "—") + "</b>  BEST <b>" + (l.best_lap || "—") + "</b>" : "";
-  $("fuel").textContent = l ? l.fuel_l.toFixed(1) + " L" : "—";
+  $("fuel").textContent = l?.fuel_l != null ? l.fuel_l.toFixed(1) + " L" : "—";
   const f = l?.fuel_to_finish, m = f?.margin_laps;
   $("margin").textContent = m == null ? "" : (m >= 0 ? "+" : "") + m.toFixed(1) + " laps at the flag";
   $("margin").className = "sub " + (m == null ? "" : m < 0 ? "short" : m < 0.6 ? "tight" : "ok");
-  $("tyres").innerHTML = l ? ["fl","fr","rl","rr"].map(w =>
+  $("tyres").innerHTML = l?.tyre_core_temps_c ? ["fl","fr","rl","rr"].map(w =>
     `<div><span>${w.toUpperCase()}</span>${Math.round(l.tyre_core_temps_c[w])}°</div>`).join("") : "";
 }
 

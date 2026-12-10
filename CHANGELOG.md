@@ -9,6 +9,12 @@ and the setup files may still change between minor versions.
 
 ### Added
 
+- DiRT Rally 2.0, with `TELEMETRIST_SIM=dr2`, from the game's UDP telemetry
+  (`extradata=3`): each stage is stored as a timed lap, with speed, inputs,
+  gear, rpm, g, wheel spin, position and attitude, and a restart keeps the
+  abandoned run unfinished. The game sends no car, stage name, tyre, fuel
+  or weather data; a stage is named by its length. `recording --game dr2`
+  records its packets.
 - LapSeer's port reads back one saved setup, so the page can compare its
   answer with the driver's own setup: `GET /lapseer/v1/setup/<car>/<track>/<name>`
   returns the file's text, by the name exactly as the setup list gives it.

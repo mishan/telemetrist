@@ -78,7 +78,7 @@ function liveTiles(l){
     `<span class="${d > 0 ? "short" : "ok"}">${d > 0 ? "+" : ""}${d.toFixed(2)}</span> to best here`));
   const f = l.fuel_to_finish;
   const cls = !f || f.margin_laps == null ? "" : f.margin_laps < 0 ? "short" : f.margin_laps < 0.6 ? "tight" : "ok";
-  t.push(tile("Fuel", l.fuel_l + " L", f ? `<span class="${cls}">${esc(f.verdict)}</span>` +
+  if (l.fuel_l != null) t.push(tile("Fuel", l.fuel_l + " L", f ? `<span class="${cls}">${esc(f.verdict)}</span>` +
     (f.margin_laps != null ? ` · ${f.margin_laps > 0 ? "+" : ""}${f.margin_laps} laps` : "") : ""));
   const p = l.tyre_pressures_psi, c = l.tyre_core_temps_c;
   // Hot psi against the tyre file's ideal: within half a psi reads as on it.
@@ -90,7 +90,8 @@ function liveTiles(l){
     return ` <span class="${cls}">${v.delta > 0 ? "+" : ""}${v.delta.toFixed(1)}</span>`;
   };
   const ideals = ideal.fl && ideal.rl ? `ideal ${ideal.fl.ideal} / ${ideal.rl.ideal} hot (tyre file)` : "";
-  t.push(tile("Tyres psi / °C", `<div class="tyres">${WHEELS.map(w =>
+  // Null from a game that sends no tyre data.
+  if (p && c) t.push(tile("Tyres psi / °C", `<div class="tyres">${WHEELS.map(w =>
     `<span>${w.toUpperCase()} ${p[w].toFixed(1)}${off(w)} / ${c[w].toFixed(1)}</span>`).join("")}</div>`,
     ideals));
   // The cold pressure that would put the settled hot one on the ideal; the
@@ -110,7 +111,8 @@ function liveTiles(l){
       `<div class="tyres">${WHEELS.map((w, i) => `<span>${w.toUpperCase()} ${esc(cell(rows[i]))}</span>`).join("")}</div>`,
       "tyre file's ideal · " + laps));
   }
-  t.push(tile("Air / road", l.air_temp + "° / " + l.road_temp + "°", esc(l.tyre_compound || "")));
+  if (l.air_temp != null)
+    t.push(tile("Air / road", l.air_temp + "° / " + l.road_temp + "°", esc(l.tyre_compound || "")));
   return t.join("");
 }
 

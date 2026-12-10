@@ -282,7 +282,17 @@ def _open_sim():
     """The game for a tool to read, the replay's when replaying."""
     from .sim_info import SharedMemoryUnavailable
     if not REPLAY_FILE:
-        return sims.GAMES[SIM].live()
+        game = sims.GAMES[SIM]
+        if not hasattr(game, "snapshot"):
+            return game.live()
+        # A game that sends to one port: only one process can listen, and
+        # it has to be the recorder's.
+        if not _collector.holds_recorder:
+            raise SharedMemoryUnavailable(
+                f"{game.TITLE} sends its telemetry to one port, which only "
+                f"the Telemetrist instance that is recording reads, and "
+                f"this one is not recording")
+        return game.snapshot()
     if _replay is None:
         raise SharedMemoryUnavailable("the recording has not started")
     return sims.GAMES[_replay.sim].Reader(_replay.view())
@@ -793,8 +803,9 @@ def _live(dash: bool = False) -> dict:
         "track_config": s.track_config,
         "status": f.status,
         "tyre_compound": f.tyre_compound,
-        "air_temp": round(f.air_temp, 1),
-        "road_temp": round(f.road_temp, 1),
+        # None from a game that does not report the weather.
+        "air_temp": None if f.air_temp is None else round(f.air_temp, 1),
+        "road_temp": None if f.road_temp is None else round(f.road_temp, 1),
         "fuel_l": None if f.fuel_l is None else round(f.fuel_l, 1),
         "speed_kmh": round(f.speed_kmh, 1),
         "lap_time": f.clock_text[0],
@@ -808,6 +819,10 @@ def _live(dash: bool = False) -> dict:
         "tyre_core_temps_c": {
             w: round(f.core_temp_c[i], 1) for i, w in enumerate(WHEELS)},
     }
+    if not _has_tyres(sim.name):
+        # The game sends no tyre data; the zeros in its place are not
+        # readings.
+        payload["tyre_pressures_psi"] = payload["tyre_core_temps_c"] = None
     finished = payload.get("finished", False)
     if finished:
         payload["lap_time"] = None
@@ -826,8 +841,9 @@ def _live(dash: bool = False) -> dict:
     if fuel:
         payload["fuel_to_finish"] = fuel
     try:
-        with _conn_lock:
-            payload.update(_live_pressures(payload))
+        if payload["tyre_pressures_psi"] is not None:
+            with _conn_lock:
+                payload.update(_live_pressures(payload))
     except Exception:  # noqa: BLE001 - not worth failing the snapshot over
         pass
     if driving:
@@ -918,6 +934,12 @@ def _fuel_to_finish(snap: dict) -> dict | None:
             out["note"] = ("the game's fuel-usage multiplier was not read, "
                            "so this assumes normal consumption")
     return out
+
+
+def _has_tyres(sim: str) -> bool:
+    """Whether game `sim` reports tyre pressures and temperatures; a game
+    that does not stores zeros in their place (sims.dr2)."""
+    return getattr(sims.GAMES.get(sim), "TYRES", True)
 
 
 def _pressure_laps(sid: int, car: str, laps: list[dict]) -> list[dict]:
@@ -2126,6 +2148,9 @@ def lap_summary(lap_id: int,
         reference_spread_g=ref["spread_g"], turns=cmap["turns"],
         reference_basis="this session's laps, the ones its turn numbers "
                         "were built from")
+    if "error" not in out and not _has_tyres(
+            db.session_sim(_conn, lap["session_id"])):
+        out.pop("tyres", None)
     if "error" not in out:
         out["contacts_inferred"] = analysis.compact_contacts(
             db.contacts_inferred(_conn, lap, samples))
@@ -2335,6 +2360,9 @@ def lap_trace(lap_id: int,
     step = max(float(step_m), (hi - lo) / TRACE_MAX_ROWS)
     channels = list(dict.fromkeys(
         channels or ("speed_kmh", "gas", "brake", "gear")))
+    # Zeros stored in place of readings the game does not send.
+    unsent = (set() if _has_tyres(db.session_sim(_conn, sid))
+              else {c for c in channels if c[:5] in ("press", "core_", "ride_")})
 
     rows, high, next_m = [], -math.inf, lo
     for smp in db.get_samples(_conn, lap_id):
@@ -2351,7 +2379,7 @@ def lap_trace(lap_id: int,
             continue
         row = {"m": round(m, 1), "t_s": round(smp["t_ms"] / 1000.0, 2)}
         for c in channels:
-            v = smp.get(c)
+            v = None if c in unsent else smp.get(c)
             row[c] = round(v, 3) if isinstance(v, float) else v
         rows.append(row)
         next_m = lo + (math.floor((m - lo) / step) + 1) * step
@@ -2765,9 +2793,10 @@ def stint_wear(session_id: int | None = None,
         report["started_because"] = stint["started_because"]
         report["lap_numbers"] = [e["lap"].get("lap_number")
                                  for e in stint["laps"]]
-        report["pressure_target"] = _pressure_target(
-            sid, stint["laps"][0]["lap"]["car"],
-            [e["lap"] for e in stint["laps"]])
+        if _has_tyres(db.session_sim(_conn, sid)):
+            report["pressure_target"] = _pressure_target(
+                sid, stint["laps"][0]["lap"]["car"],
+                [e["lap"] for e in stint["laps"]])
         out["stints"].append(report)
     if not out["stints"]:
         out["error"] = (f"session {sid} has laps, but every one of them is a "
@@ -3228,6 +3257,8 @@ def compare_runs(baseline_laps: str | int | list[int] | None = None,
             s = analysis.lap_summary(lap, samples, ref,
                                      reference_laps=ref_detail["laps"],
                                      reference_spread_g=ref_detail["spread_g"])
+            if not _has_tyres(db.session_sim(_conn, lap["session_id"])):
+                s.pop("tyres", None)
             # Front load transfer lives in the suspension block and is the
             # quietest channel we have, so it is worth the extra query --
             # it resolves changes lap time cannot see.
