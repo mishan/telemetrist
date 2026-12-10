@@ -198,12 +198,18 @@ def test_a_finished_stage_is_stored_as_a_timed_lap_of_that_stage():
 
 
 def test_a_restart_keeps_the_abandoned_run_unfinished():
-    """Half a stage, then back to the start: that run is kept, unfinished,
-    and the next run is the timed one."""
-    packets = _run(20.0, finish=False)[:30 + 600] + _run(20.0, start_t=50.0)
-    _, laps = _replay(packets)
-    assert [(l["complete"], l["lap_time_ms"] if l["complete"] else None)
-            for l in laps] == [(0, None), (1, 20000)], laps
+    """Back to the start partway down a stage: that run is kept, unfinished,
+    and the next run is the timed one -- wherever the restart came, near
+    the start and near the finish included, where the jump back looks like
+    nothing or like a line crossing."""
+    for driven in (60, 600, 1140):      # 5%, half and 95% of the stage
+        packets = (_run(20.0, finish=False)[:30 + driven]
+                   + _run(20.0, start_t=50.0))
+        _, laps = _replay(packets)
+        assert [(l["complete"], l["lap_time_ms"] if l["complete"] else None,
+                 l["complete"] or l["lap_time_ms"] < 20000)
+                for l in laps] == [(0, None, True), (1, 20000, 1)], \
+            (driven, laps)
 
 
 REAL = (Path(__file__).resolve().parent / "recordings"
@@ -249,7 +255,9 @@ def test_the_games_start_finish_pause_and_restart_read_as_they_happened():
         (485, "live", 1),
         (511, "pause", 1),   # paused 25 s in, for two seconds
         (513, "live", 1),
-        (518, "pause", 1),   # the pause menu, then the restart
+        (518, "pause", 1),   # the pause menu
+        (521, "off", 1),     # the restart, 10% down the stage
+        (521, "pause", 1),   # back on the line
     ], changes
 
 
@@ -264,14 +272,15 @@ def test_a_stage_driven_in_the_game_replays_to_the_time_it_showed():
         rows = [dict(r) for r in conn.execute(
             "SELECT * FROM samples ORDER BY lap_id, t_ms")]
         conn.close()
-    # One session per visit to the stage; the second run ends in the
-    # restart that ends the recording, so it stores nothing yet.
+    # One session per run; the second run ends in a restart 10% down the
+    # stage, kept unfinished.
     assert [(s["sim"], s["track"]) for s in sessions] == \
         [("dr2", "stage 7840 m")] * 2, sessions
     assert abs(sessions[0]["track_length_m"] - 7840.18) < 0.01
     # The game's time, and nothing from the roll-out past the finish.
-    assert [(l["lap_time_ms"], l["complete"], l["out_lap"]) for l in laps] \
-        == [(378928, 1, 0)], laps
+    assert [(l["session_id"], l["complete"]) for l in laps] \
+        == [(sessions[0]["id"], 1), (sessions[1]["id"], 0)], laps
+    assert (laps[0]["lap_time_ms"], laps[0]["out_lap"]) == (378928, 0), laps
     ranges = {"norm_pos": (0, 1), "speed_kmh": (0, 200), "gas": (0, 1),
               "brake": (0, 1), "steer": (-1, 1), "acc_lat": (-3, 3),
               "rpm": (500, 10500), "gear": (-1, 6)}
@@ -312,6 +321,46 @@ def _axes_match_ac(rows):
         return sum((a - mx) * (b - my) for a, b in zip(x, y))
     assert cov([r["roll"] for r in rows], [r["acc_lat"] for r in rows]) > 0
     assert cov([r["pitch"] for r in rows], [r["acc_lon"] for r in rows]) > 0
+
+
+def test_single_reads_keep_what_earlier_ones_saw():
+    """live_snapshot and the pit wall read one frame at a time. Whether the
+    game is paused, and the last stage's time, need the reads before."""
+    pages = _Clock()
+    saved = dr2._listener, dr2._snapshot
+    dr2._listener, dr2._snapshot = pages, None
+    try:
+        pages.send(_packet(time=1.0, lap_time=88.0, lap=0.0))
+        dr2.snapshot().read()
+        pages.send(_packet(time=1.1, lap_time=0.0, lap=1.0,
+                           last_lap_time=88.0))
+        assert dr2.snapshot().read().last_lap_ms == 88000
+        pages.send(_packet(time=2.0, lap_time=5.0, lap=0.0))
+        dr2.snapshot().read()
+        time.sleep(dr2.PAUSED_AFTER_S + 0.1)    # the game's clock stands
+        assert dr2.snapshot().read().status == "pause"
+    finally:
+        dr2._listener, dr2._snapshot = saved
+
+
+_STANDBY_PROBE = """
+import json
+from telemetrist import server
+from telemetrist.sims import dr2
+print(json.dumps({"game": server._game_now(),
+                  "bound": dr2._listener is not None}))
+"""
+
+
+def test_an_instance_that_is_not_recording_leaves_the_port_alone():
+    """The game sends to one port, and only one program can hold it: a
+    snapshot in another chat's server must not take it from the
+    recorder."""
+    got = _probe(_STANDBY_PROBE, TELEMETRIST_SIM="dr2",
+                 TELEMETRIST_NO_AUTOSTART="1")
+    assert got["game"]["status"] == "not running", got
+    assert "recording" in got["game"]["why"], got
+    assert got["bound"] is False, got
 
 
 def test_the_listener_takes_the_games_packets_off_the_port():
@@ -363,8 +412,24 @@ print(json.dumps({
     "lap_summary": json.loads(server.lap_summary(ids[-1])),
     "stint_wear": json.loads(server.stint_wear(sid)),
     "compare_runs": json.loads(server.compare_runs(ids[:4], ids[4:])),
+    "lap_trace": json.loads(server.lap_trace(
+        ids[-1], channels=["speed_kmh", "press_fl", "core_rr", "ride_f"])),
 }))
 """
+
+def _probe(source: str, **env) -> dict:
+    """Run `source` against a server of its own and return what it prints."""
+    with tempfile.TemporaryDirectory() as d:
+        env = dict(os.environ, TELEMETRIST_DATA=d,
+                   TELEMETRIST_BRIDGE_PORT="0",
+                   PYTHONPATH=os.pathsep.join(
+                       [str(Path(__file__).resolve().parent.parent),
+                        os.environ.get("PYTHONPATH", "")]), **env)
+        proc = subprocess.run([sys.executable, "-c", source], env=env,
+                              capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
 
 # Where a tool puts tyre readings, at any depth of its answer.
 _TYRE_KEYS = {"tyres", "pressure_target", "pressure_vs_ideal"}
@@ -381,23 +446,18 @@ def _keys(value):
 
 
 def test_no_tool_reports_the_zeros_stored_for_tyres_as_readings():
-    """The packet has no tyre data and its laps store zeros in its place;
-    a zero there is not a cold tyre, so no answer may carry one."""
-    with tempfile.TemporaryDirectory() as d:
-        env = dict(os.environ, TELEMETRIST_DATA=d,
-                   TELEMETRIST_BRIDGE_PORT="0",
-                   PYTHONPATH=os.pathsep.join(
-                       [str(Path(__file__).resolve().parent.parent),
-                        os.environ.get("PYTHONPATH", "")]))
-        proc = subprocess.run([sys.executable, "-c", _NO_TYRES_PROBE],
-                              env=env, capture_output=True, text=True,
-                              timeout=120)
-    assert proc.returncode == 0, proc.stderr
-    got = json.loads(proc.stdout)
+    """The packet has no tyre or ride-height data and its laps store zeros
+    in their place; a zero there is not a cold tyre, so no answer may carry
+    one."""
+    got = _probe(_NO_TYRES_PROBE)
     for tool, out in got.items():
         assert "error" not in out and out, (tool, out)
         leaked = _TYRE_KEYS & set(_keys(out))
         assert not leaked, (tool, leaked)
+    rows = got["lap_trace"]["rows"]
+    assert rows and all(r["speed_kmh"] for r in rows), rows
+    assert {(r["press_fl"], r["core_rr"], r["ride_f"]) for r in rows} \
+        == {(None, None, None)}, rows
     metrics = got["compare_runs"]["metrics"]
     assert "baseline" in metrics["lap_time_ms"], metrics
     for key in ("fl_core_temp", "fl_pressure_end"):

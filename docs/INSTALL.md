@@ -161,7 +161,9 @@ Each stage is stored as one lap, timed by the game. The packets carry no car,
 no stage name, no tyre pressures or temperatures, no fuel and no weather: a
 stage is named by its length, and the tyre columns of a DiRT lap hold no
 measurement. Only one program can listen on port 20777: close SimHub or a
-motion rig's software that uses it while Telemetrist records.
+motion rig's software that uses it while Telemetrist records. For the same
+reason only the Telemetrist instance that is recording reads the game live;
+`live_snapshot` in another chat's instance says so.
 
 ---
 

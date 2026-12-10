@@ -282,7 +282,17 @@ def _open_sim():
     """The game for a tool to read, the replay's when replaying."""
     from .sim_info import SharedMemoryUnavailable
     if not REPLAY_FILE:
-        return sims.GAMES[SIM].live()
+        game = sims.GAMES[SIM]
+        if not hasattr(game, "snapshot"):
+            return game.live()
+        # A game that sends to one port: only one process can listen, and
+        # it has to be the recorder's.
+        if not _collector.holds_recorder:
+            raise SharedMemoryUnavailable(
+                f"{game.TITLE} sends its telemetry to one port, which only "
+                f"the Telemetrist instance that is recording reads, and "
+                f"this one is not recording")
+        return game.snapshot()
     if _replay is None:
         raise SharedMemoryUnavailable("the recording has not started")
     return sims.GAMES[_replay.sim].Reader(_replay.view())
@@ -2350,6 +2360,9 @@ def lap_trace(lap_id: int,
     step = max(float(step_m), (hi - lo) / TRACE_MAX_ROWS)
     channels = list(dict.fromkeys(
         channels or ("speed_kmh", "gas", "brake", "gear")))
+    # Zeros stored in place of readings the game does not send.
+    unsent = (set() if _has_tyres(db.session_sim(_conn, sid))
+              else {c for c in channels if c[:5] in ("press", "core_", "ride_")})
 
     rows, high, next_m = [], -math.inf, lo
     for smp in db.get_samples(_conn, lap_id):
@@ -2366,7 +2379,7 @@ def lap_trace(lap_id: int,
             continue
         row = {"m": round(m, 1), "t_s": round(smp["t_ms"] / 1000.0, 2)}
         for c in channels:
-            v = smp.get(c)
+            v = None if c in unsent else smp.get(c)
             row[c] = round(v, 3) if isinstance(v, float) else v
         rows.append(row)
         next_m = lo + (math.floor((m - lo) / step) + 1) * step

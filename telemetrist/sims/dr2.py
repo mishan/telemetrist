@@ -232,8 +232,9 @@ class Reader:
       The read that crosses it is live, so the collector stores the stage;
       from the next until the clock restarts is "pause": the roll-out past
       the finish belongs to no stage.
-    - A restart sends the distance back to the start without a finish: the
-      collector keeps the abandoned run as an unfinished lap.
+    - A restart puts the stage clock back to 0 without a finish: read
+      "off" once, so the collector keeps the abandoned run as an
+      unfinished lap and starts a new session for the next run.
     - Paused, packets keep coming with the game's clock (TIME) frozen.
       Leaving the stage sends one packet of zeros and then nothing.
 
@@ -255,6 +256,7 @@ class Reader:
         self._last = 0.0
         self._clock = 0.0
         self._tick = -1
+        self._lock = threading.Lock()
 
     def now(self) -> float:
         return getattr(self._pages, "now", time.monotonic)()
@@ -283,6 +285,11 @@ class Reader:
         return "live"
 
     def read(self) -> Frame:
+        # The snapshot Reader is shared by the pit wall's threads.
+        with self._lock:
+            return self._read()
+
+    def _read(self) -> Frame:
         raw = self._pages.raw()
         p = decode(raw)
         status = self._status(raw, p)
@@ -311,6 +318,13 @@ class Reader:
 
         if status == "live" and not finishing and (rolling_out or clock <= 0):
             status = "pause"
+        # A restart puts the stage clock back to 0 without a finish. Read as
+        # leaving the stage, so the collector keeps the abandoned run
+        # wherever it ended: near the start the car hardly moves back, and
+        # near the finish the jump looks like a line crossing.
+        if not finishing and not self._done and self._clock > 0 \
+                and clock <= 0 and status != "off":
+            status = "off"
         self._clock = clock
         if not finishing:
             self._tick = _count(raw)
@@ -389,3 +403,18 @@ class Reader:
 def live() -> Reader:
     """DiRT Rally 2.0's packets, as the game sends them."""
     return Reader(Pages())
+
+
+_snapshot: Reader | None = None
+_snapshot_lock = threading.Lock()
+
+
+def snapshot() -> Reader:
+    """The Reader for callers that read one frame at a time. Kept, as
+    telling a pause from driving and timing a finish need the reads
+    before; apart from the recorder's, whose reads it must not take."""
+    global _snapshot
+    with _snapshot_lock:
+        if _snapshot is None:
+            _snapshot = Reader(Pages())
+        return _snapshot
