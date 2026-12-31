@@ -480,6 +480,77 @@ def test_no_tool_reports_the_zeros_stored_for_tyres_as_readings():
         assert metrics[key]["verdict"] == "not measured", metrics[key]
 
 
+_BRAKING_PROBE = """
+import json
+from telemetrist import db, line_map, server
+from telemetrist.db import SAMPLE_COLUMNS
+
+conn = server._conn
+sid = db.create_session(conn, car="", track="stage 4000 m", track_config="",
+                        tyre_compound="", air_temp=None, road_temp=None,
+                        sim="dr2")
+db.set_track_length(conn, sid, 4000.0) if hasattr(
+    db, "set_track_length") else conn.execute(
+    "UPDATE sessions SET track_length_m = 4000 WHERE id = ?", (sid,))
+server._active_session = lambda explicit=None: sid
+
+def lap(n, front, rear, speed=80.0):
+    # Straight, hard braking from a quarter of the way to a half, then a
+    # corner on the throttle with the driven front wheels spinning.
+    rows = []
+    for i in range(400):
+        row = dict.fromkeys(SAMPLE_COLUMNS[1:], 0.0)
+        stop, turn = 100 <= i < 200, 250 <= i < 300
+        row.update(t_ms=i * 40, norm_pos=i / 400, speed_kmh=speed,
+                   gas=0.0 if stop else 1.0, brake=1.0 if stop else 0.0,
+                   acc_lat=1.0 if turn else 0.0, steer=0.3 if turn else 0.0,
+                   pos_x=i * 10.0)
+        for w in ("fl", "fr"):
+            row["slip_" + w] = front if stop else 0.3 if turn else 0.0
+        for w in ("rl", "rr"):
+            row["slip_" + w] = rear if stop else 0.0
+        rows.append(tuple(row[c] for c in SAMPLE_COLUMNS[1:]))
+    return db.store_lap(conn, sid, n, 16000, True, rows)
+
+ids = [lap(1, -1.0, -0.3), lap(2, -0.2, -1.9), lap(3, -0.3, -0.32),
+       lap(4, -1.0, -1.0, speed=5.0)]
+report = lambda i: json.loads(server.chassis_report(i, "braking"))["braking"]
+print(json.dumps({
+    "reports": [report(i) for i in ids],
+    "summary": json.loads(server.lap_summary(ids[0], "full")),
+    "trace": json.loads(server.lap_trace(ids[0], channels=["slip_fl"],
+                                         from_m=1500, to_m=1600)),
+    "map": len(line_map.build(conn, sid)["laps"][0]["lockups"]),
+}))
+"""
+
+
+def test_a_locked_wheel_shows_and_wheelspin_is_not_understeer():
+    """A stopped wheel reads -1. Taken as a tyre's slip, the most locked
+    wheel was the least, and spinning front wheels were understeer."""
+    got = _probe(_BRAKING_PROBE)
+    front, rear, even, parked = got["reports"]
+    assert front["axle_closer_to_locking"] == "front", front
+    assert front["front_lockup_run_count"] == 1, front
+    axles = front["under_straight_line_braking"]
+    assert axles["front"]["mean_slip"] == 1.0, axles
+    assert axles["rear"]["mean_slip"] == 0.3, axles
+    assert front["thresholds"]["lockup_slip_is_calibrated"] is True
+    assert rear["axle_closer_to_locking"] == "rear", rear
+    # A wheel turning backward is locked, not nearly twice locked.
+    assert rear["under_straight_line_braking"]["rear"]["max_slip"] == 1.0
+    assert rear["front_lockup_run_count"] == 0, rear
+    assert even["axle_closer_to_locking"] == "neither clearly", even
+    assert parked["straight_line_braking_samples"] == 0, parked
+    summary = got["summary"]
+    assert summary["corners"], summary
+    slip = {k for k in _keys(summary) if "slip" in k} - {"body_slip_peak_deg"}
+    assert not slip, slip
+    assert not {k for k in _keys(summary) if "ride_height" in k}
+    assert {r["slip_fl"] for r in got["trace"]["rows"]} == {-1.0}, got["trace"]
+    assert got["map"] == 1, got["map"]
+
+
 def test_the_live_reading_takes_its_times_from_the_stored_stages():
     """Each live reading opens a new Reader, which has seen no finish."""
     from test_mcp_protocol import _server

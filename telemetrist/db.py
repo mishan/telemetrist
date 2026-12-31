@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 from . import analysis
-from .sims import calibration, names_car
+from .sims import calibration, names_car, slip_is_ratio
 
 # Bump when the schema changes and add a matching step in _migrate().
 SCHEMA_VERSION = 27
@@ -2263,9 +2263,18 @@ def get_lap(conn, lap_id: int) -> dict | None:
 
 
 def get_samples(conn, lap_id: int) -> list[dict]:
-    rows = conn.execute(
-        "SELECT * FROM samples WHERE lap_id = ? ORDER BY t_ms", (lap_id,))
-    return [dict(r) for r in rows]
+    """A lap's samples. From a game whose slip is a wheel's speed against the
+    car's, it comes as `ratio_*` and `slip_*` is None: read as a tyre's
+    combined slip it would call wheelspin understeer."""
+    samples = [dict(r) for r in conn.execute(
+        "SELECT * FROM samples WHERE lap_id = ? ORDER BY t_ms", (lap_id,))]
+    lap = conn.execute("SELECT session_id FROM laps WHERE id = ?",
+                       (lap_id,)).fetchone()
+    if lap and slip_is_ratio(session_sim(conn, lap["session_id"])):
+        for s in samples:
+            for w in ("fl", "fr", "rl", "rr"):
+                s[f"ratio_{w}"], s[f"slip_{w}"] = s[f"slip_{w}"], None
+    return samples
 
 
 WEAR_COLUMNS = ("wear_fl", "wear_fr", "wear_rl", "wear_rr")

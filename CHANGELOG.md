@@ -73,6 +73,9 @@ and the setup files may still change between minor versions.
 
 ### Fixed
 
+- In DiRT Rally 2.0, `chassis_report` finds locked wheels, and no longer
+  reads wheelspin as understeer: the game sends each wheel's speed against
+  the car's, which is not the combined slip Assetto Corsa gives.
 - `write_setup` files the tyre setting under `[TYRES]`, the name setup
   files use, whether it is given as `TYRES` or as the setup screen's
   `COMPOUND`. It used to drop `TYRES` as unknown and write `COMPOUND`,

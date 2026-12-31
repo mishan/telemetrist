@@ -32,6 +32,12 @@ def names_car(sim: str) -> bool:
     return getattr(GAMES.get(sim), "NAMES_CAR", True)
 
 
+def slip_is_ratio(sim: str) -> bool:
+    """Whether game `sim` gives each wheel's speed against the car's (below 0
+    braking, -1 locked) and not a tyre's combined slip, always above 0."""
+    return getattr(GAMES.get(sim), "SLIP_IS_RATIO", False)
+
+
 # What each capability lets the driver have, for saying it is missing.
 CAPABILITY_TEXT = {
     "opponents": "opponents' positions and names",

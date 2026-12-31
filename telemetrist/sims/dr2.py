@@ -29,7 +29,11 @@ from .dr2_names import CARS, STAGES
 
 TITLE = "DiRT Rally 2.0"
 CAPABILITIES: dict = {}
-CALIBRATION: dict = {}
+# A wheel's slip here is its speed against the car's: 0 rolling, above 0
+# spinning, -1 stopped. It says when a wheel locks, not which axle slides in
+# a corner, which is what the other games' slip is read for.
+SLIP_IS_RATIO = True
+CALIBRATION: dict = {"LOCKUP_SLIP": 0.8}
 # Nothing in the packet is a tyre pressure, temperature or ride height; the
 # samples table needs a number, so those are stored as 0 and this says not
 # to read them.

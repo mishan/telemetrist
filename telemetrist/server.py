@@ -2225,7 +2225,17 @@ def lap_summary(lap_id: int,
                         "were built from")
     if "error" not in out and not _has_tyres(
             db.session_sim(_conn, lap["session_id"])):
-        out.pop("tyres", None)
+        for key in ("tyres", "avg_ride_height_f", "avg_ride_height_r"):
+            out.pop(key, None)
+    if "error" not in out and sims.slip_is_ratio(
+            db.session_sim(_conn, lap["session_id"])):
+        # Nulls in every corner of a stage; the game has no such reading.
+        for key in ("overall_slip_balance", "slip_quality", "balance_note"):
+            out.pop(key, None)
+        for c in out["corners"]:
+            for part in (c, c.get("entry_phase") or {}):
+                for key in ("slip_balance", "front_slip", "rear_slip"):
+                    part.pop(key, None)
     if "error" not in out:
         out["contacts_inferred"] = analysis.compact_contacts(
             db.contacts_inferred(_conn, lap, samples))
@@ -2458,7 +2468,8 @@ def lap_trace(lap_id: int,
             continue
         row = {"m": round(m, 1), "t_s": round(smp["t_ms"] / 1000.0, 2)}
         for c in channels:
-            v = None if c in unsent else smp.get(c)
+            v = (None if c in unsent
+                 else smp.get(c.replace("slip_", "ratio_"), smp.get(c)))
             row[c] = round(v, 3) if isinstance(v, float) else v
         rows.append(row)
         next_m = lo + (math.floor((m - lo) / step) + 1) * step

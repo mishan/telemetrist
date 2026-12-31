@@ -14,7 +14,7 @@ import re
 from collections.abc import Iterable
 from statistics import mean, median
 
-from .sims import calibration
+from .sims import calibration, slip_is_ratio
 
 WHEELS = ("fl", "fr", "rl", "rr")
 
@@ -921,11 +921,13 @@ def _corner_stats(samples, apex_idx, exit_idx, brake_floor_idx=0,
             slip_pairs.append((f, r))
             clean.append(s)
         else:
-            worst = max(abs(s[f"slip_{w}"]) for w in WHEELS
-                        if isinstance(s[f"slip_{w}"], (int, float))
-                        and math.isfinite(s[f"slip_{w}"]))
+            worst = max((abs(s[f"slip_{w}"]) for w in WHEELS
+                         if isinstance(s[f"slip_{w}"], (int, float))
+                         and math.isfinite(s[f"slip_{w}"])), default=0.0)
             worst_dropped = max(worst_dropped, worst)
-    dropped = len(seg) - len(slip_pairs)
+    # A game that reports no such slip has not dropped any.
+    dropped = (0 if all(s["slip_fl"] is None for s in seg)
+               else len(seg) - len(slip_pairs))
 
     if slip_pairs:
         front_slip = mean(f for f, _ in slip_pairs)
@@ -1535,7 +1537,8 @@ def lap_summary(lap: dict, samples: list[dict],
     # average of whatever survived and should not be read as confident.
     filtered = [c for c in corners if c.get("slip_samples_dropped")]
     slip_quality = None
-    if corners and (len(slip_balances) < len(corners) or filtered):
+    if corners and (len(slip_balances) < len(corners) or filtered) \
+            and any(s["slip_fl"] is not None for s in samples):
         slip_quality = {
             "corners_with_balance": len(slip_balances),
             "corners_total": len(corners),
@@ -4336,6 +4339,11 @@ STRAIGHT_STEER = 0.15
 # lockup someone confirmed from the cockpit, so it is reported alongside
 # the raw distribution rather than instead of it, and the payload says so.
 LOCKUP_SLIP = 3.0
+# For a game that gives a wheel's speed against the car's: below this the
+# car is nearly stopped and so are its wheels, and axles closer than this
+# apart have no order worth acting on.
+RATIO_MIN_KMH = 10.0
+RATIO_AXLE_MARGIN = 0.05
 
 AID_ACTIVE_EPS = 0.001
 def _pct(values: list[float], q: float) -> float:
@@ -4379,7 +4387,12 @@ def braking_report(lap: dict, samples: list[dict],
     slip did each axle carry, and did the front ever run away. Slip while
     braking AND cornering is high by construction, so the steering filter
     is what makes the rest of the numbers mean anything.
+
+    Where the game gives a wheel's speed against the car's instead, slip
+    here is how much slower than the car the wheel turns: 0 rolling, 1
+    stopped, so a lockup is seen rather than judged from a threshold.
     """
+    ratio = slip_is_ratio(sim)
     lockup = calibration(sim, "LOCKUP_SLIP", LOCKUP_SLIP)
     if not samples:
         return {"error": "no samples for this lap"}
@@ -4394,8 +4407,21 @@ def braking_report(lap: dict, samples: list[dict],
         One definition, used both for the axle statistics and for walking
         the lap looking for lockup runs, so the two cannot drift apart.
         """
+        if ratio and (num(s, "speed_kmh") or 0.0) < RATIO_MIN_KMH:
+            return False
         return ((num(s, "brake") or 0.0) >= HARD_BRAKE
                 and abs(num(s, "steer") or 0.0) < STRAIGHT_STEER)
+
+    def worst_slip(s, corners) -> float | None:
+        """The slip of the axle's wheel nearest locking, glitches left out."""
+        if ratio:
+            got = [num(s, f"ratio_{c}") for c in corners]
+            return max((min(1.0, max(0.0, -v)) for v in got
+                        if v is not None), default=None)
+        got = [num(s, f"slip_{c}") for c in corners]
+        return max((v for v in got
+                    if v is not None and abs(v) <= SLIP_SANE_MAX),
+                   default=None)
 
     braking = [s for s in samples
                if (num(s, "brake") or 0.0) >= HARD_BRAKE]
@@ -4410,7 +4436,7 @@ def braking_report(lap: dict, samples: list[dict],
             "hard_brake": HARD_BRAKE,
             "straight_steer": STRAIGHT_STEER,
             "lockup_slip": lockup,
-            "lockup_slip_is_calibrated": False,
+            "lockup_slip_is_calibrated": ratio,
         },
     }
 
@@ -4423,12 +4449,8 @@ def braking_report(lap: dict, samples: list[dict],
 
     axles = {}
     for axle, corners in (("front", ("fl", "fr")), ("rear", ("rl", "rr"))):
-        vals = []
-        for s in straight:
-            got = [num(s, f"slip_{c}") for c in corners]
-            got = [v for v in got if v is not None and abs(v) <= SLIP_SANE_MAX]
-            if got:
-                vals.append(max(got))          # the worst wheel on the axle
+        vals = [v for v in (worst_slip(s, corners) for s in straight)
+                if v is not None]
         if not vals:
             continue
         axles[axle] = {
@@ -4442,10 +4464,17 @@ def braking_report(lap: dict, samples: list[dict],
 
     if "front" in axles and "rear" in axles:
         f, r = axles["front"]["mean_slip"], axles["rear"]["mean_slip"]
-        out["axle_closer_to_locking"] = "front" if f > r else "rear"
+        out["axle_closer_to_locking"] = (
+            "neither clearly" if ratio and abs(f - r) < RATIO_AXLE_MARGIN
+            else "front" if f > r else "rear")
         out["axle_note"] = (
             "the axle carrying more slip under straight-line braking is the "
             "one nearer its limit, which is what brake bias moves")
+    if ratio:
+        out["slip_note"] = (
+            "slip is how much slower than the car the wheel turns: 0 "
+            "rolling, 1 locked. The game does not send the handbrake, so a "
+            "rear locked by it looks the same as one locked by the pedal")
 
     # Lockup runs: consecutive samples *in the recorded order* that were
     # over the threshold under hard straight-line braking.
@@ -4459,11 +4488,7 @@ def braking_report(lap: dict, samples: list[dict],
     # threshold ends the run, including the samples that were filtered out.
     runs, current = [], []
     for s in samples:
-        worst = None
-        if _hard_straight(s):
-            got = [num(s, f"slip_{c}") for c in ("fl", "fr")]
-            got = [v for v in got if v is not None and abs(v) <= SLIP_SANE_MAX]
-            worst = max(got) if got else None
+        worst = worst_slip(s, ("fl", "fr")) if _hard_straight(s) else None
         if worst is not None and worst > lockup:
             current.append(s)
         elif current:
@@ -4471,12 +4496,13 @@ def braking_report(lap: dict, samples: list[dict],
             current = []
     if current:
         runs.append(current)
+    runs = [r for r in runs if len(r) >= 2]
     out["front_lockup_runs"] = [
         {"from_pos": round(r[0].get("norm_pos", 0.0), 4),
          "to_pos": round(r[-1].get("norm_pos", 0.0), 4),
          "samples": len(r)}
-        for r in runs if len(r) >= 2][:8]
-    out["front_lockup_run_count"] = len(out["front_lockup_runs"])
+        for r in runs[:8]]
+    out["front_lockup_run_count"] = len(runs)
 
     # Where round the lap the fronts work hardest under braking.
     points = max(10, min(LINE_MAX_POINTS, int(points)))
@@ -4488,12 +4514,8 @@ def braking_report(lap: dict, samples: list[dict],
         bins[min(points - 1, max(0, int(pos * points)))].append(s)
     slices = []
     for i, group in enumerate(bins):
-        vals = []
-        for s in group:
-            got = [num(s, f"slip_{c}") for c in ("fl", "fr")]
-            got = [v for v in got if v is not None and abs(v) <= SLIP_SANE_MAX]
-            if got:
-                vals.append(max(got))
+        vals = [v for v in (worst_slip(s, ("fl", "fr")) for s in group)
+                if v is not None]
         if vals:
             slices.append({"pos": round((i + 0.5) / points, 4),
                            "max_front_slip": round(max(vals), 3),
