@@ -90,7 +90,7 @@
 
   {"id": "setup-list", "area": "setup write",
    "request": "What setups have I saved for this car at Mugello?",
-   "expect": ["list_setups"]},
+   "expect": ["read_setup"]},
   {"id": "setup-range", "area": "setup write",
    "request": "What's the legal range for rear camber on this car?",
    "expect": ["setup_ranges"]},

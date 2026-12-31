@@ -128,6 +128,12 @@ def label(t: dict) -> str:
     return t.get("name") or t["turn"]
 
 
+def where_on_stage(pos: float, length_m: float) -> str:
+    """A place on a stage: dozens of turns that nobody knows by number, so
+    how far in it is."""
+    return f"{pos * length_m / 1000:.2f} km into the stage"
+
+
 def where(pos: float, length_m: float, turns: list[dict]) -> str:
     """A place on the lap in the words a driver would use.
 
@@ -141,6 +147,7 @@ def where(pos: float, length_m: float, turns: list[dict]) -> str:
     def m(frac):
         return round(frac * length_m)
 
+    pos %= 1.0
     usable = [t for t in turns
               if t.get("turn") and _is_fraction(t.get("apex_pos"))]
     if not usable:
@@ -162,8 +169,10 @@ def where(pos: float, length_m: float, turns: list[dict]) -> str:
         return f"{since} m after the {label(behind)} apex"
 
     for t in usable:
-        into = _fwd(_entry(t), pos)
-        if into <= _fwd(_entry(t), _exit(t)):
+        into, through = _fwd(_entry(t), pos), _fwd(_entry(t), _exit(t))
+        # Pooled over laps, a short turn's exit can come out before its
+        # entry; the way round from one to the other is not the turn.
+        if into <= through < 0.5:
             past_apex = m(into - _fwd(_entry(t), t["apex_pos"]))
             if abs(past_apex) <= APEX_M:
                 return f"{label(t)} apex"
@@ -196,7 +205,7 @@ def _is_fraction(v) -> bool:
 
 
 def _place_dict(d: dict, length_m: float, turns: list[dict],
-                names: dict[str, str]) -> dict:
+                names: dict[str, str], say) -> dict:
     out = {}
     for key, value in d.items():
         out[key] = value
@@ -228,22 +237,26 @@ def _place_dict(d: dict, length_m: float, turns: list[dict],
         if _is_fraction(brake) and _is_fraction(entry):
             out["brake_before_turn_in_m"] = round(
                 _signed(brake, entry) * length_m)
+        if say is not where and "where" not in d \
+                and _is_fraction(d.get("apex_pos")):
+            out["where"] = say(d["apex_pos"], length_m, turns)
         return out
 
     if "where" in d:
         return out
     for a, b in SPANS:
         if isinstance(d.get(a), float) and isinstance(d.get(b), float):
-            out["where"] = (f"from {where(d[a] % 1.0, length_m, turns)} "
-                            f"to {where(d[b] % 1.0, length_m, turns)}")
+            out["where"] = (f"from {say(d[a], length_m, turns)} "
+                            f"to {say(d[b], length_m, turns)}")
             return out
     pos = next((d[k] for k in WHERE_FROM if _is_fraction(d.get(k))), None)
     if pos is not None:
-        out["where"] = where(pos % 1.0, length_m, turns)
+        out["where"] = say(pos, length_m, turns)
     return out
 
 
-def place(payload, length_m: float | None, turns: list[dict] | None):
+def place(payload, length_m: float | None, turns: list[dict] | None,
+          stage: bool = False):
     """Add meters and a `where` beside every lap-fraction position.
 
     Returns the payload unchanged when there is no track length at all.
@@ -252,8 +265,11 @@ def place(payload, length_m: float | None, turns: list[dict] | None):
     Turns carrying a circuit `name` (circuit.name_turns) are called by it,
     and every dict labeled with one of their numbers gets the name, and the
     circuit's own number (`circuit_turn`, "Turn 2") where the track's
-    sections settle it, beside the session's number.
+    sections settle it, beside the session's number. On a `stage` a place is
+    said by how far in it is.
     """
+    say = ((lambda pos, length, _: where_on_stage(pos, length)) if stage
+           else where)
     if not length_m:
         return payload
     turns = turns or []
@@ -262,7 +278,7 @@ def place(payload, length_m: float | None, turns: list[dict] | None):
 
     def walk(node):
         if isinstance(node, dict):
-            placed = _place_dict(node, length_m, turns, names)
+            placed = _place_dict(node, length_m, turns, names, say)
             return {k: (walk(v) if k not in POSITION_KEYS else v)
                     for k, v in placed.items()}
         if isinstance(node, list):

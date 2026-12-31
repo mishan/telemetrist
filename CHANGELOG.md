@@ -15,6 +15,21 @@ and the setup files may still change between minor versions.
   abandoned run unfinished. The game sends no car, stage name, tyre, fuel
   or weather data; a stage is named by its length. `recording --game dr2`
   records its packets.
+- The stream overlay has a layout for a rally stage: speed and gear, the
+  stage clock with last and best times, distance done, and the road drawn as
+  it is driven, over the stored run once there is one. On a stage driven
+  before it also shows the next corners as calls, worked out from that run.
+- DiRT Rally 2.0's stages and cars go by their names, recognized by a stage's
+  length and a car's rev limit, idle speed and gears.
+- In DiRT Rally 2.0 a setup's values, read off its screen, are saved with
+  `set_session_setup`'s `values`, and `compare_runs` lists what differs
+  between two. A run whose gearing or suspension does not match earlier runs
+  on its setup is flagged on the pit wall, by `wait_for_lap` and by
+  `scripts/watch_laps.py`.
+- `set_session_setup` takes the `car` in DiRT Rally 2.0, which reports
+  neither it nor the setup; the pit wall has a form for it too. Both stay on every run until
+  changed, last and best times are kept per car, and `compare_runs` finds a
+  setup's runs over every visit to the stage.
 - LapSeer's port reads back one saved setup, so the page can compare its
   answer with the driver's own setup: `GET /lapseer/v1/setup/<car>/<track>/<name>`
   returns the file's text, by the name exactly as the setup list gives it.
@@ -56,8 +71,29 @@ and the setup files may still change between minor versions.
   measured. It is the tyre file's ideal, not a claim about lap time.
   Needs the updated in-game app.
 
+- `lap_summary` says where each excursion was and how long it lasted
+  (`track_limits.at`), and where the car nearly stopped (`stops`).
+- The race-engineer skill has a guide to rallying, `references/rally.md`.
+- `setup_ranges` takes `fields`, to list only the entries asked about.
+
+### Changed
+
+- `list_setups` is now `read_setup` without a name.
+- On a rally stage a place is said in kilometers from the start, and
+  `lap_summary` and `compare_laps` list twelve corners unless asked for all.
+- The race-engineer skill no longer carries figures from one car and driver;
+  those belong in the notes kept for each.
+
 ### Fixed
 
+- In DiRT Rally 2.0, `chassis_report` finds locked wheels, and no longer
+  reads wheelspin as understeer: the game sends each wheel's speed against
+  the car's, which is not the combined slip Assetto Corsa gives.
+- `fuel_plan` and `stint_wear` say a game does not send fuel or tyre data,
+  rather than advising on Assetto Corsa's terms, and a DiRT Rally 2.0 run is
+  no longer reported as never having run wide.
+- A place just outside a very short turn no longer reads as thousands of
+  meters after its turn-in.
 - `write_setup` files the tyre setting under `[TYRES]`, the name setup
   files use, whether it is given as `TYRES` or as the setup screen's
   `COMPOUND`. It used to drop `TYRES` as unknown and write `COMPOUND`,

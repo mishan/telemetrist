@@ -35,6 +35,7 @@ body{margin:0;background:var(--ground);color:var(--ink);font:14px/1.4 var(--font
 .focus{margin:8px 16px 0;padding:10px 14px;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--accent);font-size:16px}
 .focus:empty{display:none}
 .state{padding:4px 16px 0;color:var(--muted);font:12px var(--font-mono)}
+.ask[hidden]{display:none}
 .ask{display:flex;gap:8px;padding:8px 16px 0}
 .ask input{flex:1;min-width:0;font:14px var(--font-body);color:var(--ink);background:var(--surface);border:1px solid var(--line);padding:8px 10px}
 .ask button,dialog button{font:600 12px var(--font-body);letter-spacing:.06em;text-transform:uppercase;color:var(--ground);background:var(--ink);border:0;padding:8px 14px;cursor:pointer}
@@ -54,6 +55,12 @@ iframe{flex:1;min-height:420px;width:100%;border:0;margin-top:8px;background:var
 <div class="focus" id="focus" aria-live="polite"></div>
 <div class="state"><button class="phone" id="phone" hidden>Open on a phone</button><span id="state">connecting…</span></div>
 <dialog id="lan"><div id="qr"></div><p id="lanurl"></p><form method="dialog"><button>Close</button></form></dialog>
+<form class="ask" id="driving" hidden>
+  <input id="car" maxlength="60" placeholder="Car (driver)" aria-label="Car, and the driver in brackets">
+  <input id="setup" maxlength="60" placeholder="Setup" aria-label="Setup">
+  <button id="name">Set</button>
+</form>
+<div class="focus" id="setupnote" aria-live="polite"></div>
 <form class="ask" id="ask">
   <input id="q" maxlength="300" placeholder="Ask the engineer. Click the map to point at a place." aria-label="Question for the engineer">
   <button>Ask</button>
@@ -116,13 +123,32 @@ function liveTiles(l){
   return t.join("");
 }
 
-let mapKey = null;
+let mapKey = null, typing = false, edits = 0;
+$("driving").addEventListener("input", () => { typing = true; edits++; $("name").textContent = "Set"; });
+$("driving").addEventListener("submit", async e => {
+  e.preventDefault();
+  const sent = edits;
+  try {
+    const r = await fetch("dash/driving", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({car: $("car").value, setup_name: $("setup").value})});
+    if (!r.ok) throw new Error();
+    if (edits !== sent) return;
+    typing = false;
+    $("name").textContent = "Saved";
+  } catch (err) { $("name").textContent = "Not saved"; }
+});
 async function poll(){
   try {
     const d = await (await fetch("dash/live", {cache: "no-store"})).json();
     $("live").innerHTML = liveTiles(d.live);
     $("focus").textContent = d.focus.caption || "";
     $("phone").hidden = !d.lan;
+    // The driver names the car where the game does not; never over typing.
+    $("driving").hidden = !d.live.named_by_driver;
+    $("setupnote").textContent = d.live.setup_note ? "Last run " + d.live.setup_note + ". Changed the setup? Name it above." : "";
+    if (d.live.named_by_driver && !typing){
+      $("car").value = d.live.car; $("setup").value = d.live.setup_name;
+    }
     const r = d.recording;
     $("state").textContent = (r.running ? r.status + " · " + r.laps_recorded + " laps" : "not recording") +
       (d.focus.laps.length ? " · showing laps " + d.focus.laps.join(", ") : "");

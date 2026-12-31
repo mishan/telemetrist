@@ -679,7 +679,7 @@ def _every_setup_tool(car, track, name="v1", base_setup=None):
                              "base_setup": base_setup,
                              "allow_unclamped": True}),
             ("read_setup", {"car": car, "track": track, "name": name}),
-            ("list_setups", {"car": car, "track": track})]
+            ("read_setup", {"car": car, "track": track})]
 
 
 def test_no_setup_tool_reaches_outside_the_setups_folder():
@@ -726,8 +726,8 @@ def test_real_ids_with_dots_hyphens_and_spaces_still_work():
                 reply = _tool(docs, name, arguments)
                 assert not (isinstance(reply, dict) and reply.get("error")), \
                     (name, arguments, reply)
-            assert _tool(docs, "list_setups", {"car": car, "track": track}) \
-                == ["race 1.v2"]
+            assert _tool(docs, "read_setup", {"car": car, "track": track}) \
+                == {"setups": ["race 1.v2"]}
         print("  listed, read and wrote under each")
 
 

@@ -168,7 +168,7 @@ def test_a_game_without_a_feature_says_so_rather_than_guessing():
         for name, args, cap in (
                 ("write_setup", ("c", "t", "x", {"PRESSURE_LF": 25}),
                  "setup_files"),
-                ("list_setups", ("c", "t"), "setup_files"),
+                ("read_setup", ("c", "t"), "setup_files"),
                 ("send_driver_message", ("box this lap",), "messages"),
                 ("list_rivals", (), "opponents"),
                 ("field_benchmark", (), "opponents"),

@@ -26,6 +26,23 @@ def calibration(sim: str, name: str, default):
     return getattr(GAMES.get(sim), "CALIBRATION", {}).get(name, default)
 
 
+def names_car(sim: str) -> bool:
+    """Whether game `sim` says what car is driven. Where it does not, the
+    driver names it, and the name stays until they change it (db.driving)."""
+    return getattr(GAMES.get(sim), "NAMES_CAR", True)
+
+
+def slip_is_ratio(sim: str) -> bool:
+    """Whether game `sim` gives each wheel's speed against the car's (below 0
+    braking, -1 locked) and not a tyre's combined slip, always above 0."""
+    return getattr(GAMES.get(sim), "SLIP_IS_RATIO", False)
+
+
+def is_stage(sim: str) -> bool:
+    """Whether game `sim`'s laps are stages, from A to B, not a circuit."""
+    return getattr(GAMES.get(sim), "STAGES_NOT_LAPS", False)
+
+
 # What each capability lets the driver have, for saying it is missing.
 CAPABILITY_TEXT = {
     "opponents": "opponents' positions and names",
@@ -34,6 +51,10 @@ CAPABILITY_TEXT = {
     "messages": "messages shown in the game",
     "setup_files": "setup files the server can read and write",
     "track_sections": "corner names from the track's files",
+    # Every game has these but one that lists them in its LACKS.
+    "tyres": "tyre pressures, temperatures or wear",
+    "fuel": "fuel",
+    "track_limits": "how many wheels are off the road",
 }
 
 
@@ -44,7 +65,10 @@ def capabilities(sim: str) -> dict[str, str]:
 
 def unsupported(sim: str, capability: str) -> dict | None:
     """A tool's answer when game `sim` lacks `capability`, else None."""
-    if capability in capabilities(sim):
+    lacks = getattr(GAMES.get(sim), "LACKS", ())
+    if capability in capabilities(sim) or (
+            capability in ("tyres", "fuel", "track_limits")
+            and capability not in lacks):
         return None
     title = getattr(GAMES.get(sim), "TITLE", sim)
     return {"error": f"{title} does not provide "

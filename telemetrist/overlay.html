@@ -29,20 +29,57 @@ h2{margin:0;font:700 6.5vh/1 var(--font-body);letter-spacing:.14em;text-transfor
 .ok{color:var(--good)} .tight{color:var(--warn)} .short{color:var(--bad)}
 .tyres{display:grid;grid-template-columns:auto auto;gap:1vh 5vh;margin-top:2vh;font:600 8vh/1.2 var(--font-mono);font-variant-numeric:tabular-nums}
 .tyres span{color:var(--muted);font-weight:500;margin-right:1.5vh}
+.bar{height:4vh;margin-top:4vh;border-radius:2vh;background:var(--track);overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--you)}
+#stagecard{min-width:64vh}
+#car{margin-top:2vh;max-width:110vh;overflow:hidden;text-overflow:ellipsis}
+#car:empty{display:none}
+#speed{min-width:3ch}
+#callcard{min-width:88vh}
+.call{font:700 26vh/1.05 var(--font-mono);white-space:nowrap}
+[hidden]{display:none!important}
 .map{flex:1;padding:2vh;min-width:30vh}
 canvas{width:100%;height:100%;display:block}
 body.off .card:not(.map){opacity:.45}
 </style>
-<div class="card"><h2>Position</h2><div class="big" id="pos">—</div><div class="sub" id="lap"></div></div>
-<div class="card"><h2>Lap time</h2><div class="time" id="clock">—</div><div class="mid" id="delta"></div>
+<div class="card" id="speedcard" hidden><h2>km/h</h2><div class="big" id="speed">—</div><div class="sub" id="gear"></div></div>
+<div class="card" id="poscard"><h2>Position</h2><div class="big" id="pos">—</div><div class="sub" id="lap"></div></div>
+<div class="card"><h2 id="clockname">Lap time</h2><div class="time" id="clock">—</div><div class="mid" id="delta"></div>
   <div class="sub" id="times"></div></div>
-<div class="card"><h2>Fuel</h2><div class="mid" id="fuel">—</div><div class="sub" id="margin"></div>
+<div class="card" id="stagecard" hidden><h2 id="stage">Stage</h2><div class="mid" id="km">—</div>
+  <div class="bar"><i id="done"></i></div><div class="sub" id="car"></div></div>
+<div class="card" id="callcard" hidden><h2 id="callin">Next</h2><div class="call" id="call"></div>
+  <div class="sub" id="then"></div></div>
+<div class="card" id="fuelcard"><h2>Fuel</h2><div class="mid" id="fuel">—</div><div class="sub" id="margin"></div>
   <div class="tyres" id="tyres"></div></div>
 <div class="card map"><canvas id="c"></canvas></div>
 <script>
 const $ = id => document.getElementById(id);
 const fmt = ms => Math.floor(ms/60000) + ":" + String(Math.floor(ms%60000/1000)).padStart(2,"0") + "." + Math.floor(ms%1000/100);
 let live = null, at = 0, cars = [], track = null, trackKey = null;
+// A rally stage, from a game with no fuel, tyres or rivals to show. It runs
+// from a start to a finish, so its line stays open, and the road driven so far
+// is drawn over the stored run, which may be missing or have stopped short.
+let stage = false, trail = {x: [], z: []}, trailKey = null, trailMs = 0;
+// The road's calls, worked out from the stored run: none on a first visit.
+const say = c => c.side + (c.hairpin ? " HP" : c.grade) + (c.long ? " long" : "");
+function call(l, on){
+  const calls = track?.calls || [];
+  $("callcard").hidden = !(on && calls.length && track.stage === l.track);
+  if ($("callcard").hidden) return;
+  const m = l.lap_done * l.track_length_m, i = calls.findIndex(c => c.at_m > m);
+  const c = calls[i];
+  $("callin").textContent = c ? "In " + Math.round((c.at_m - m) / 10) * 10 + " m" : "No more calls";
+  $("call").textContent = c ? (c.side === "L" ? "◀ " : "▶ ") + say(c) : "";
+  $("call").className = "call " + (!c ? "" : c.grade <= 2 ? "short" : c.grade <= 4 ? "tight" : "ok");
+  $("then").innerHTML = c && calls[i+1] ? "THEN <b>" + calls.slice(i+1, i+3).map(say).join(" · ") + "</b>" : "";
+}
+function follow(l){
+  if (!stage || l.car_x == null || !(l.lap_time_ms > 0)) return;
+  if (l.track !== trailKey || l.lap_time_ms < trailMs) trail = {x: [], z: []};
+  trailKey = l.track; trailMs = l.lap_time_ms;
+  trail.x.push(l.car_x); trail.z.push(l.car_z);
+}
 
 async function poll(){
   try {
@@ -56,12 +93,28 @@ async function poll(){
       track = t.lap_id ? t : null;
     }
   } catch (e) { live = null; show(); }
-  setTimeout(poll, 500);
+  setTimeout(poll, stage ? 200 : 500);  // a speed readout has to move
 }
 
 function show(){
   const l = live && !live.error ? live : null;
   document.body.classList.toggle("off", !l || l.status !== "live");
+  if (l) stage = l.session_type === "stage" || l.sim === "dr2";
+  $("speedcard").hidden = $("stagecard").hidden = !stage;
+  $("poscard").hidden = $("fuelcard").hidden = stage;
+  if (!stage) $("callcard").hidden = true;
+  $("clockname").textContent = stage ? "Stage time" : "Lap time";
+  if (stage){
+    const km = (l?.track_length_m || 0) / 1000, on = l && l.status !== "off" && km > 0;
+    $("speed").textContent = on ? Math.round(l.speed_kmh) : "—";
+    $("gear").innerHTML = on ? "GEAR <b>" + (l.gear < 0 ? "R" : l.gear || "N") + "</b>" : "";
+    $("stage").textContent = on && l.track && !/^stage \d/.test(l.track) ? l.track : "Stage";
+    $("km").textContent = on ? (km * l.lap_done).toFixed(1) + " / " + km.toFixed(1) + " km" : "—";
+    $("done").style.width = (on ? l.lap_done * 100 : 0) + "%";
+    $("car").textContent = [l?.car, l?.setup_name].filter(Boolean).join(" · ");
+    call(l, on);
+    if (l) follow(l);
+  }
   $("pos").textContent = l?.position ? "P" + l.position : "—";
   $("lap").innerHTML = l?.current_lap ? "LAP <b>" + l.current_lap + (l.race_laps ? " / " + l.race_laps : "") + "</b>" : "";
   const d = l?.delta_to_best_s;
@@ -91,15 +144,22 @@ function draw(){
   const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
   if (cv.width !== W*dpr || cv.height !== H*dpr){ cv.width = W*dpr; cv.height = H*dpr; }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
-  if (!track) return;
-  const bx = [Math.min(...track.x), Math.max(...track.x)], bz = [Math.min(...track.z), Math.max(...track.z)];
+  const driven = stage && trail.x.length > 1 && live?.track === trailKey ? trail : null;
+  const lines = [track, driven].filter(Boolean);
+  if (!lines.length) return;
+  const xs = lines.flatMap(r => r.x), zs = lines.flatMap(r => r.z);
+  const bx = [Math.min(...xs), Math.max(...xs)], bz = [Math.min(...zs), Math.max(...zs)];
   const pad = H*0.08, S = Math.min((W-2*pad)/((bx[1]-bx[0])||1), (H-2*pad)/((bz[1]-bz[0])||1));
   const ox = (W-(bx[1]-bx[0])*S)/2 - bx[0]*S, oz = (H-(bz[1]-bz[0])*S)/2 - bz[0]*S;
   const px = x => ox + x*S, pz = z => oz + z*S;
   ctx.lineJoin = ctx.lineCap = "round";
-  ctx.strokeStyle = css("--track"); ctx.lineWidth = H*0.035;
-  ctx.beginPath(); track.x.forEach((x, i) => i ? ctx.lineTo(px(x), pz(track.z[i])) : ctx.moveTo(px(x), pz(track.z[i])));
-  ctx.closePath(); ctx.stroke();
+  ctx.lineWidth = H*0.035;
+  lines.forEach(r => {
+    ctx.strokeStyle = css(r === driven ? "--muted" : "--track");
+    ctx.beginPath(); r.x.forEach((x, i) => i ? ctx.lineTo(px(x), pz(r.z[i])) : ctx.moveTo(px(x), pz(r.z[i])));
+    if (!stage) ctx.closePath();
+    ctx.stroke();
+  });
   const dot = (x, z, r, fill) => { ctx.beginPath(); ctx.arc(px(x), pz(z), r, 0, 7); ctx.fillStyle = fill; ctx.fill(); };
   cars.forEach(c => { ctx.globalAlpha = c.pit ? 0.35 : 1; dot(c.x, c.z, H*0.022, css("--car")); });
   ctx.globalAlpha = 1;

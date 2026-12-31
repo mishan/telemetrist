@@ -963,6 +963,7 @@ MARKS.forEach(m=>{
 // What the marks cannot show, said once rather than left for someone to wonder.
 document.getElementById("marknote").textContent = [
   "Off track is "+"the track-limits rule: every counted wheel out, long enough to count.",
+  DATA.lockup_slip<=1 ? "Lockups are a front wheel turning "+100*DATA.lockup_slip+"% slower than the car, or stopped, under hard, straight braking." :
   "Lockups are front slip over "+DATA.lockup_slip+" under hard, straight braking -- a threshold never checked against a lockup felt in the car.",
   DATA.notes.length ? "" : "No complaint presses on these laps.",
   "Impacts are spikes over "+DATA.contact_g+" g, kerbs left out: C a car within "+DATA.contact_near_m+" m, W a wall, S a spin or a slide caught.",

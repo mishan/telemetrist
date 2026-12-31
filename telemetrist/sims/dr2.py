@@ -25,14 +25,30 @@ import threading
 import time
 
 from .base import Frame, SessionInfo
+from .dr2_names import CARS, STAGES
 
 TITLE = "DiRT Rally 2.0"
 CAPABILITIES: dict = {}
-CALIBRATION: dict = {}
+# What the packet leaves out that the lap tools otherwise read. Wheels off
+# the road are stored as 0 too, which must not read as a clean run.
+LACKS = ("tyres", "fuel", "track_limits")
+# A road from A to B: a turn past the finish is not the next one.
+STAGES_NOT_LAPS = True
+# A wheel's slip here is its speed against the car's: 0 rolling, above 0
+# spinning, -1 stopped. It says when a wheel locks, not which axle slides in
+# a corner, which is what the other games' slip is read for.
+SLIP_IS_RATIO = True
+CALIBRATION: dict = {"LOCKUP_SLIP": 0.8}
 # Nothing in the packet is a tyre pressure, temperature or ride height; the
 # samples table needs a number, so those are stored as 0 and this says not
 # to read them.
 TYRES = False
+# A Reader knows only the stages it saw finish, and a tool opens a new one
+# each time, so its last and best times come from the stored stages.
+TIMES = False
+# Most cars are known by their figures (_car), but not all, and the setup is
+# the driver's to name (db.set_driving).
+NAMES_CAR = False
 
 PORT = 20777
 FLOATS = 66
@@ -62,7 +78,7 @@ RPM = 37                                   # engine rate / 10
 POSITION = 39
 BRAKE_TEMP = (51, 52, 53, 54)              # RL RR FL FR, °C
 TOTAL_LAPS, TRACK_LENGTH, LAST_LAP_TIME = 60, 61, 62
-MAX_RPM = 63                               # / 10
+MAX_RPM, IDLE_RPM, GEARS = 63, 64, 65      # / 10, / 10
 
 # WHEELS order (fl, fr, rl, rr) from the packet's (rl, rr, fl, fr).
 TO_WHEELS = (2, 3, 0, 1)
@@ -73,6 +89,9 @@ REVERSE = 10
 OFF_AFTER_S = 5.0
 # A packet this long unchanged in game time is the game paused.
 PAUSED_AFTER_S = 0.5
+# Leaving a stage the game can send a last packet with a stage clock of 1e18
+# seconds; no stage runs for a day.
+MAX_CLOCK_S = 86400.0
 
 
 def decode(raw: dict[str, bytes]) -> tuple:
@@ -99,6 +118,7 @@ class Listener:
         self._lock = threading.Lock()
         self._latest = b""
         self._count = 0
+        self._at = None
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self._sock.bind((host, port))
@@ -124,11 +144,16 @@ class Listener:
             if len(data) >= MIN_SIZE:
                 with self._lock:
                     self._latest = data[:SIZE]
+                    self._at = time.monotonic()
                     self._count += 1
 
     def raw(self) -> dict[str, bytes]:
+        """The latest packet, or none once the game has gone quiet: a tool's
+        new Reader has no earlier read to tell an old packet by."""
         with self._lock:
-            return {"udp": self._latest,
+            quiet = (self._at is None
+                     or time.monotonic() - self._at > OFF_AFTER_S)
+            return {"udp": b"" if quiet else self._latest,
                     "count": self._count.to_bytes(8, "little")}
 
     def close(self) -> None:
@@ -169,8 +194,7 @@ def scrub(raw: dict[str, bytes]) -> dict[str, bytes]:
 
 def describe(raw: dict[str, bytes]) -> dict:
     p = decode(raw)
-    length = p[TRACK_LENGTH]
-    return {"car": "", "track": _stage(length), "track_config": "",
+    return {"car": _car(p), "track": _stage(p), "track_config": "",
             "game_version": [f"udp {len(raw.get('udp') or b'')} bytes"]}
 
 
@@ -191,11 +215,39 @@ def pages_from_raw(raw: dict[str, bytes]) -> Snapshot:
     return Snapshot(raw)
 
 
-def _stage(length) -> str:
-    """A stage's name, from its length until a list of names exists."""
+# Closer than this, in meters, two stages' lengths are one length: the game
+# sends the same figure every time.
+SAME_LENGTH_M = 0.05
+SAME_RATE = 0.05
+# Where the car stood at the start of a stage of this length, for the few
+# lengths two stages share. Kept for the process: a tool's Reader is opened
+# mid-stage, where the position says nothing.
+_start_z: dict[int, float] = {}
+
+
+def _stage(p: tuple) -> str:
+    """The stage's name, or its length where the list has none."""
+    length = p[TRACK_LENGTH]
     if not length or length <= 0:
         return ""
-    return f"stage {round(length)} m"
+    key = round(length)
+    if abs(p[LAP_DISTANCE] or 0.0) < 30.0 and p[POS_Z] is not None:
+        _start_z[key] = p[POS_Z]
+    named = [(name, z) for name, m, z in STAGES
+             if abs(m - length) < SAME_LENGTH_M]
+    if len(named) > 1 and key in _start_z:
+        named = [min(named, key=lambda s: abs(s[1] - _start_z[key]))]
+    return " or ".join(name for name, _ in named) or f"stage {key} m"
+
+
+def _car(p: tuple) -> str:
+    """The car with these figures, "A or B" where two share them, or ""."""
+    if not p[MAX_RPM] or not p[IDLE_RPM] or not p[GEARS]:
+        return ""
+    return " or ".join(
+        name for name, top, idle, gears in CARS
+        if abs(top - p[MAX_RPM]) < SAME_RATE
+        and abs(idle - p[IDLE_RPM]) < SAME_RATE and gears == round(p[GEARS]))
 
 
 def _clock(seconds) -> str:
@@ -232,9 +284,9 @@ class Reader:
       The read that crosses it is live, so the collector stores the stage;
       from the next until the clock restarts is "pause": the roll-out past
       the finish belongs to no stage.
-    - A restart puts the stage clock back to 0 without a finish: read
-      "off" once, so the collector keeps the abandoned run as an
-      unfinished lap and starts a new session for the next run.
+    - A restart puts the stage clock back without a finish: counted in
+      `restarts`, and read "off" once where the clock is seen at 0, so the
+      collector keeps the abandoned run as an unfinished lap.
     - Paused, packets keep coming with the game's clock (TIME) frozen.
       Leaving the stage sends one packet of zeros and then nothing.
 
@@ -255,6 +307,7 @@ class Reader:
         self._best = 0.0
         self._last = 0.0
         self._clock = 0.0
+        self._restarts = 0
         self._tick = -1
         self._lock = threading.Lock()
 
@@ -276,7 +329,8 @@ class Reader:
         # included, and then nothing.
         if not raw.get("udp") or self._count_at is None \
                 or now - self._count_at > OFF_AFTER_S \
-                or not p[TRACK_LENGTH]:
+                or not p[TRACK_LENGTH] \
+                or not 0 <= (p[LAP_TIME] or 0.0) < MAX_CLOCK_S:
             return "off"
         if p[TIME] != self._game_time:
             self._game_time, self._time_at = p[TIME], now
@@ -294,6 +348,8 @@ class Reader:
         p = decode(raw)
         status = self._status(raw, p)
         clock = p[LAP_TIME] or 0.0
+        if not 0 <= clock < MAX_CLOCK_S:
+            clock = 0.0
 
         lap_field = p[LAP]
         # Past the finish before this read: the read that crosses it stays
@@ -318,13 +374,15 @@ class Reader:
 
         if status == "live" and not finishing and (rolling_out or clock <= 0):
             status = "pause"
-        # A restart puts the stage clock back to 0 without a finish. Read as
-        # leaving the stage, so the collector keeps the abandoned run
-        # wherever it ended: near the start the car hardly moves back, and
-        # near the finish the jump looks like a line crossing.
-        if not finishing and not self._done and self._clock > 0 \
-                and clock <= 0 and status != "off":
-            status = "off"
+        # The clock going back without a finish is a restart, wherever the run
+        # ended: near the start the car hardly moves back, and near the finish
+        # the jump looks like a line crossing. Back at 0 it reads as leaving
+        # the stage, so the run is kept even if no other is started; a clock
+        # first seen past 0 is told by the count.
+        if clock < self._clock and not finishing and not self._done:
+            self._restarts += 1
+            if clock <= 0 and status != "off":
+                status = "off"
         self._clock = clock
         if not finishing:
             self._tick = _count(raw)
@@ -390,12 +448,16 @@ class Reader:
             air_temp=None, road_temp=None,
             tyre_compound="",
             clock_text=(_clock(clock), _clock(self._last),
-                        _clock(self._best)))
+                        _clock(self._best)),
+            restarts=self._restarts,
+            suspension_mm=(None if p[SUSP_POS[0]] is None else
+                           ((p[SUSP_POS[2]] + p[SUSP_POS[3]]) / 2,
+                            (p[SUSP_POS[0]] + p[SUSP_POS[1]]) / 2)))
 
     def session(self) -> SessionInfo:
         p = decode(self._pages.raw())
         length = p[TRACK_LENGTH]
-        return SessionInfo(car="", track=_stage(length),
+        return SessionInfo(car=_car(p), track=_stage(p),
                            track_length_m=length if length and length > 0
                            else None)
 

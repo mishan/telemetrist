@@ -1,8 +1,9 @@
 # Reading the numbers
 
 What the fields mean once they are on the screen, and the rules that have
-held across the sessions so far. Where a rule is specific to this driver's
-car it says so; the rest is general.
+held across the sessions so far. Figures given as examples come from GT3
+cars; what holds for the car being driven is in its own notes
+(`<data_dir>/notes/<car id>.md`), and those win. For a stage, read `rally.md`.
 
 ## Positions into meters
 
@@ -37,14 +38,12 @@ at Interlagos, 4.5 m at Kyalami, 5.4 m at Watkins Glen.
 more. Whole-lap values around +0.2 to +0.4 are normal for a GT3 driven
 hard; a single corner at +0.7 or more is a real complaint.
 
-Before calling a corner front-limited, look at `peak_steer_norm` on it. On
-the NSX GT3, slow corners read +0.8 to +1.1 whenever lock is over about
-0.5, and near zero under 0.35, on the same setup and the same lap. Two
-setup A/Bs (rear bar, front camber) moved nothing there. Over 0.5 of lock
-it is a driving question; under 0.4 it is a setup one. Fast corners with
-high slip balance at 0.3 lock are the car: at Watkins Glen the long right
-after the Bus Stop, the fast left before the last corner and the last
-corner itself read +0.23 to +0.45 at 0.31 to 0.37 lock on every clean lap.
+Before calling a corner front-limited, look at `peak_steer_norm` on it. Slow
+corners can read +0.8 to +1.1 whenever lock is over about 0.5, and near zero
+under 0.35, on the same setup and the same lap; bars and camber then move
+nothing. Over 0.5 of lock it is a driving question; under 0.4 it is a setup
+one. A fast corner with a high slip balance at 0.3 lock, on every clean lap,
+is the car.
 
 `direction` says left or right. Tyre temperatures correlate with it: a
 left-hander loads the right-hand tyres.
@@ -56,18 +55,17 @@ taken without braking) to the apex. `rotation_deg` over about 150 with a
 `yaw_rate_peak_deg_s` over 100 is a spin. Clean corners rotate 15 to 90
 degrees at 20 to 45 deg/s.
 
-The spin shape that has cost this driver most: brake applied after turn-in
-on a loaded corner. `brake_point_pos` later than `entry_pos`, entry-phase
-rear slip two to four times front, yaw peak 115 to 136 deg/s. On every
-clean fast lap the braking for that corner is finished before turn-in. Say
-this first when it is the shape; it is not a setup property and no setup
-change has touched it.
+A common spin shape: brake applied after turn-in on a loaded corner.
+`brake_point_pos` later than `entry_pos`, entry-phase rear slip two to four
+times front, yaw peak over 100 deg/s, where on the clean laps the braking is
+finished before turn-in. Say this first when it is the shape; it is an input,
+not a setup property.
 
 Check the contact list before saying any of that. See tools.md group 6.
 
-Throttle on a slippery kerb is the other recurring spin: full throttle at
-0.4 lock on a painted kerb, then the rear goes. TC one step more
-intervention was the fix that held (3 to 2 on the NSX), not dampers.
+Throttle on a slippery kerb is another: full throttle at 0.4 lock on a
+painted kerb, then the rear goes. One step more TC is the first thing to try,
+not dampers.
 
 An excursion on exit with the throttle at 100% and lock still at 0.4 is
 an entry overshoot: the car arrived faster than the clean lap at the
@@ -79,19 +77,15 @@ the clean lap from 100 m before the brake point.
 
 `chassis_report`'s braking gives slip per axle under straight-line braking.
 Front-to-rear ratio above 1 means the front is nearer its limit, which is
-where a GT3 at 60% front bias usually sits (1.06 to 1.11 on the NSX).
-Moving bias rearward two points brought it to 0.91 to 0.98, shortened the
-braking distance into the first corner by 10 to 15 m at the same entry
-speed, raised entry yaw, and tightened the lap-time spread from 0.76 s to
-0.04 s. Below about 0.9 the rear is doing the stopping and a second brake
-input inside the corner becomes dangerous.
+where a GT3 at 60% front bias usually sits (about 1.1). Two points rearward
+can bring it just under 1, with a shorter braking distance at the same entry
+speed and more entry yaw. Below about 0.9 the rear is doing the stopping and
+a second brake input inside the corner becomes dangerous.
 
 Braking distance is measured from the first brake sample over 0.3 to the
-last, in meters, with the entry speed beside it. The field does not brake
-later than this driver; when they lose ground in a pack it is the rear
-stepping out on the brakes, not the marker.
-
-A full tank moved neither brake points nor deceleration.
+last, in meters, with the entry speed beside it. Before advising a later
+marker, check that the field brakes later (`field_benchmark`): often it does
+not.
 
 ## Tyres
 
@@ -99,39 +93,33 @@ Read hot pressures and core temperatures at the end of the lap, all four,
 and say which side and which axle. What has held:
 
 - The loaded side of a circuit runs 8 to 12 °C and about a psi hotter.
-  Interlagos loads the right, Watkins Glen the left. Lowering the loaded
-  side's cold pressure made the temperature split and the wear worse.
+  Lowering that side's cold pressure to even them out has made both the split
+  and the wear worse.
 - Rears 3 psi or more under the fronts with the loaded rear the hottest
   tyre on the car wants a psi more in the rear, and it is the first change
   to make at a stop.
-- Rear wear rate on the NSX has jumped two to three times at lap 10 of a
-  stint in every stint measured (Kyalami twice, Interlagos twice), the
-  loaded rear first, with no temperature rise to warn of it. Fronts stay
-  flat. Budget for it in a race longer than 12 laps. `stint_wear` shows it
-  in `trend` for the rear corners: `late_per_lap` well above `early_per_lap`,
-  and a positive `change`.
+- Wear can jump late in a stint with no temperature rise to warn of it.
+  `stint_wear` shows it in `trend`: `late_per_lap` well above
+  `early_per_lap`, and a positive `change`. Look for it on the longest stint
+  there is before a race longer than that.
 - Cold tyres explain the first flying lap and nothing after it.
 
 ## Fuel
 
-Measured rates: 2.9 L/lap at Kyalami, 2.7 to 2.85 at Interlagos, 3.4 at
-Watkins Glen, all NSX GT3 at race pace. Scale by track length for a first
-guess at a new circuit. The in-game estimator is right; a stint
-arithmetic that counts an out-lap as a full lap is not. The driver wants
-one lap of margin, no more: "you can't lose a race from having 1 to 2 L
-too much fuel, but you can sure lose from not having enough", and 1.5 laps
-was "kind of a lot".
+Quote the session's measured rate. At a new circuit, scale a rate from the
+car's notes by track length for a first guess. The in-game estimator is
+right; a stint arithmetic that counts an out-lap as a full lap is not. One
+lap of margin unless `driver.md` says otherwise.
 
 Read `fuel_l` at each lap boundary and difference readings taken at the
 same point in the lap. When the tank is at three laps, say pit within two.
 
 ## Gearing and aero
 
-Judge the final drive from 6th-gear rpm at the top-speed point on the
-fastest clean lap against the shift rpm seen in the lower gears. Within
-200 rpm of it solo means the limiter in a tow, which costs little; at the
-limiter solo means the next ratio up. The shortest ratio has been right at
-Kyalami, Interlagos and Watkins Glen; 6th never reaches the shift point.
+`lap_summary`'s `gearing` on the fastest clean lap says whether top gear
+reached the limiter. Within 200 rpm of it solo means the limiter in a tow,
+which costs little; at the limiter solo means the next ratio up; well short
+of it means a shorter one is worth a test.
 Over-revs show as one downshift with rpm above the others.
 
 Wing is a planned test, not a race-day change: share of the lap over

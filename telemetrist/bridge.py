@@ -22,6 +22,7 @@ on 127.0.0.1 that it polls and posts to:
                      put on screen
     GET  /dash/map   -> the line map of those laps, or the latest session
     GET  /dash/track -> the best lap's outline, for the small maps
+    POST /dash/driving -> the car and setup, in a game that names neither
     POST /dash/ask   -> a question the driver typed, for Claude's next reply
     GET  /dash/asks  -> those questions, for scripts/watch_laps.py to wake on
 
@@ -46,7 +47,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import db, line_map, ports
+from . import db, line_map, ports, stage_calls
 from .text import untrusted
 
 
@@ -642,6 +643,11 @@ class Bridge:
                     return self._send(200, {"ok": True, "id": bridge._dash_db(
                         db.add_pit_wall_ask, text,
                         untrusted(body.get("place"), 120) or None)})
+                if self.path == "/dash/driving":
+                    return self._send(200, bridge._dash_db(
+                        db.set_driving, _DRIVER_NAMED,
+                        untrusted(body.get("car"), 60),
+                        untrusted(body.get("setup_name"), 60)))
                 if self.token is not None:
                     return self._send(404, {"error": "unknown path"})
                 bridge.app_seen_at = time.monotonic()
@@ -1121,6 +1127,32 @@ def _session_outline(conn, sid: int, whole: bool = False) -> dict | None:
 OUTLINE_LOOKBACK = 10
 
 
+# The game whose car the pit wall's form names.
+_DRIVER_NAMED = "dr2"
+
+
+def _stage_outline(conn, sid: int) -> dict:
+    """The stage's road and its calls, from the quickest finished run of it
+    in any session, else from the one that got furthest. In whatever car:
+    the road is the same."""
+    here = db.get_session(conn, sid)
+    at = ("FROM laps WHERE session_id IN (SELECT id FROM sessions"
+          " WHERE sim = 'dr2' AND track = ?)")
+    run = conn.execute(
+        f"SELECT id {at} AND {db.USABLE_LAP_SQL} AND partial_trace = 0"
+        " ORDER BY lap_time_ms LIMIT 1", (here["track"],)).fetchone()
+    run = run or conn.execute(
+        f"SELECT id, (SELECT MAX(norm_pos) FROM samples WHERE lap_id = laps.id)"
+        f" AS far {at} ORDER BY far DESC LIMIT 1", (here["track"],)).fetchone()
+    samples = db.get_samples(conn, run[0]) if run else []
+    line = line_map.trace(samples, 250) if samples else None
+    if not line:
+        return {"lap_id": None}
+    return {"lap_id": run[0], "x": line["x"], "z": line["z"],
+            "stage": here["track"],
+            "calls": stage_calls.calls(samples, here["track_length_m"])}
+
+
 def _track_outline(conn, sid: int | None) -> dict:
     """The session's best clean lap as a thinned outline, else one of its
     newest laps with positions; the latest session when none is live.
@@ -1136,6 +1168,8 @@ def _track_outline(conn, sid: int | None) -> dict:
         sid = latest["id"] if latest else None
     if sid is None:
         return {"lap_id": None}
+    if (db.get_session(conn, sid) or {}).get("sim") == "dr2":
+        return _stage_outline(conn, sid)
     out = _session_outline(conn, sid)
     if out:
         return out

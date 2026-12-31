@@ -577,7 +577,7 @@ def test_off_track_uses_the_track_limits_rule():
         for k in range(20, 20 + n_out):
             s[k]["tyres_out"] = db.TRACK_LIMITS_WHEELS
         return line_map.off_track(s)
-    assert run(5) == [{"from": 0.2, "to": 0.24}], run(5)
+    assert run(5) == [{"from": 0.2, "to": 0.24, "ms": 200}], run(5)
     # Two samples, 80 ms: a glitch by the rule that scores the lap.
     assert run(2) == [], run(2)
 

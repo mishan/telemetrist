@@ -28,12 +28,12 @@ ROOT = TESTS.parent
 SNAPSHOT = TESTS / "golden" / "tools.json"
 EVAL_CASES = TESTS / "eval" / "cases.json"
 
-# Today's figures are 39.4k, 1.4k and 0.9k characters: these leave room to
+# Today's figures are 42.9k, 1.4k and 0.9k characters: these leave room to
 # grow a little, and make growing a lot a decision.
 TOOLS_LIST_BUDGET = 43_000
 DESCRIPTION_BUDGET = 1_500
 INSTRUCTIONS_BUDGET = 1_200
-# 37 today; some clients drop tools past about 40.
+# 39 today; some clients drop tools past about 40.
 TOOL_COUNT_BUDGET = 40
 
 # Characters of reply on a ten-corner lap, read on every lap of a live
@@ -64,10 +64,21 @@ def _surface() -> dict:
     return asyncio.run(run())
 
 
+def _untitled(schema):
+    """A schema without the titles mcp before 2.4 makes from argument names."""
+    if isinstance(schema, dict):
+        return {k: _untitled(v) for k, v in schema.items()
+                if not (k == "title" and isinstance(v, str))}
+    if isinstance(schema, list):
+        return [_untitled(v) for v in schema]
+    return schema
+
+
 def _normalized(tools: list[dict]) -> list[dict]:
     # Python 3.13 strips a docstring's indentation when it compiles it, and
     # earlier versions leave it in; the SDKs send the docstring as it is.
-    return sorted(({**t, "description": inspect.cleandoc(t["description"])}
+    return sorted(({**t, "description": inspect.cleandoc(t["description"]),
+                    "inputSchema": _untitled(t["inputSchema"])}
                    for t in tools), key=lambda t: t["name"])
 
 
@@ -79,7 +90,7 @@ def _snapshot_text(tools: list[dict]) -> str:
 def test_the_tool_list_is_the_checked_in_one():
     """Names, input schemas, titles and hints, as they go on the wire."""
     tools = _normalized(_surface()["tools"])
-    want = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    want = _normalized(json.loads(SNAPSHOT.read_text(encoding="utf-8")))
     if tools == want:
         return
     have = {t["name"]: t for t in tools}
@@ -96,7 +107,9 @@ def test_the_tool_list_is_the_checked_in_one():
 
 def test_the_tool_list_and_instructions_fit_their_budgets():
     surface = _surface()
-    tools = _normalized(surface["tools"])
+    # With the titles _normalized leaves out: a client is sent them too.
+    tools = [{**t, "description": inspect.cleandoc(t["description"])}
+             for t in surface["tools"]]
     size = len(json.dumps(tools, separators=(",", ":"), ensure_ascii=False))
     assert size <= TOOLS_LIST_BUDGET, size
     assert len(tools) <= TOOL_COUNT_BUDGET, len(tools)

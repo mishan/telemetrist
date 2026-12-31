@@ -11,8 +11,8 @@ import threading
 import time
 import uuid
 
-from . import analysis, db, retention
-from .sims import calibration
+from . import analysis, db, retention, setup_traces
+from .sims import calibration, names_car
 
 TARGET_HZ = 25  # plenty for setup work; keeps the DB small
 
@@ -337,6 +337,14 @@ class Collector:
             self._conn.close()
             self._conn = None
 
+    def _other_car(self, sim) -> bool:
+        """Whether the driver has named another car than this session's, in
+        a game that names none. A session holds one car."""
+        if names_car(sim.name) or self.session_id is None:
+            return False
+        session = db.get_session(self._conn, self.session_id)
+        return session["car"] != db.driving(self._conn)["car"]
+
     def _housekeeping(self) -> str | None:
         """One retention pass, at session start. Returns a stand-down reason.
 
@@ -396,6 +404,21 @@ class Collector:
         lap_start_fuel = None
         last_packet = -1
         last_pos = None
+        restarts = 0
+        # Each sample's suspension position, from a game that sends it; the
+        # last len(lap_samples) are this lap's.
+        travel: list = []
+
+        def trace_setup(lap_id):
+            if names_car(sim.name):
+                travel.clear()
+                return
+            try:
+                setup_traces.record(self._conn, lap_id, lap_samples,
+                                    travel[-len(lap_samples):])
+            except Exception as e:  # noqa: BLE001 - the lap is stored
+                self.last_error = f"setup not traced: {e}"
+            travel.clear()
         # When last_pos was read; None once paused, as time paused is not
         # time driven, nor anything that holds the loop up before it reads.
         last_read = None
@@ -404,9 +427,10 @@ class Collector:
             # Often the lap the driver most wants to look at; complete=0 so
             # its elapsed time is never taken for a lap time.
             if lap_samples:
-                db.store_lap(self._conn, self.session_id, last_completed + 1,
-                             int((now() - lap_start_wall) * 1000), False,
-                             lap_samples, complete=False, pitted=lap_pitted)
+                trace_setup(db.store_lap(
+                    self._conn, self.session_id, last_completed + 1,
+                    int((now() - lap_start_wall) * 1000), False,
+                    lap_samples, complete=False, pitted=lap_pitted))
                 self.laps_recorded += 1
                 self.abandoned_laps += 1
 
@@ -465,7 +489,8 @@ class Collector:
             # does moving on to the next session before a lap is done.
             if (session_started and last_completed is not None
                     and (f.completed_laps < last_completed
-                         or f.session_type != session_type)):
+                         or f.session_type != session_type
+                         or not lap_samples and self._other_car(sim))):
                 keep_unfinished()
                 session_started = False
                 last_completed = None
@@ -476,12 +501,19 @@ class Collector:
 
             if not session_started:
                 s = sim.session()
+                named = ({} if names_car(sim.name)
+                         else db.drive_recognized(self._conn, sim.name,
+                                                  s.car))
                 self.session_id = db.create_session(
                     self._conn, sim=sim.name,
-                    car=s.car, track=s.track, track_config=s.track_config,
+                    car=named.get("car", s.car),
+                    track=s.track, track_config=s.track_config,
                     tyre_compound=f.tyre_compound,
                     air_temp=f.air_temp, road_temp=f.road_temp,
                 )
+                if named.get("setup_name"):
+                    db.set_session_setup(self._conn, self.session_id,
+                                         named["setup_name"])
                 # The game's own length, so every position can be given in
                 # meters even for sessions recorded without the in-game app.
                 length = s.track_length_m or 0
@@ -502,6 +534,7 @@ class Collector:
                         self.session_id = None
                     return
                 last_completed = f.completed_laps
+                restarts = f.restarts
                 session_type = f.session_type
                 last_pos = None
                 lap_samples = []
@@ -535,7 +568,7 @@ class Collector:
                     # setup_name omitted: store_lap snapshots the session's
                     # current setup, which another instance's
                     # set_session_setup can change.
-                    db.store_lap(
+                    lap_id = db.store_lap(
                         self._conn, self.session_id, last_completed + 1,
                         lap_time, True, lap_samples,
                         out_lap=out_lap, pitted=lap_pitted,
@@ -545,6 +578,7 @@ class Collector:
                             round(lap_start_fuel - fuel_now, 3)
                             if lap_start_fuel is not None
                             and fuel_now is not None else None))
+                    trace_setup(lap_id)
                     self.laps_recorded += 1
                     if out_lap:
                         self.out_laps_recorded += 1
@@ -580,17 +614,26 @@ class Collector:
             # most wants to look at. The wrap window keeps a line crossing
             # out of this check when the counter lags a tick. Sent to the
             # pits, the car can land ahead of where it was too, or across
-            # the line.
+            # the line. A game that says its clock went back needs no jump:
+            # restarted near the start, or in free roam, the car hardly moves.
             pos = f.norm_pos
+            restarted, restarts = f.restarts != restarts, f.restarts
             wrapped = (last_pos is not None
                        and last_pos > WRAP_HIGH and pos < WRAP_LOW)
             if (lap_samples and last_pos is not None
-                    and (last_pos - pos > ABANDON_JUMP and not wrapped
+                    and (restarted
+                         or last_pos - pos > ABANDON_JUMP and not wrapped
                          and not f.in_pit_lane
                          or f.in_pit_lane and _sent_to_pits(
                              last_pos, pos, 0 if last_read is None
                              else read_at - last_read))):
                 keep_unfinished()
+                if self._other_car(sim):
+                    session_started = False
+                    last_completed = None
+                    session_best = None
+                    lap_samples = []
+                    continue
                 lap_samples = []
                 wide_since = None
                 lap_pitted = False
@@ -623,5 +666,6 @@ class Collector:
                     wide_since = None
                 self.samples_taken += 1
                 lap_samples.append(f.sample(t_ms))
+                travel.append(f.suspension_mm)
 
             pause(interval)
