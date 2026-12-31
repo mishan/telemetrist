@@ -64,10 +64,21 @@ def _surface() -> dict:
     return asyncio.run(run())
 
 
+def _untitled(schema):
+    """A schema without the titles mcp before 2.4 makes from argument names."""
+    if isinstance(schema, dict):
+        return {k: _untitled(v) for k, v in schema.items()
+                if not (k == "title" and isinstance(v, str))}
+    if isinstance(schema, list):
+        return [_untitled(v) for v in schema]
+    return schema
+
+
 def _normalized(tools: list[dict]) -> list[dict]:
     # Python 3.13 strips a docstring's indentation when it compiles it, and
     # earlier versions leave it in; the SDKs send the docstring as it is.
-    return sorted(({**t, "description": inspect.cleandoc(t["description"])}
+    return sorted(({**t, "description": inspect.cleandoc(t["description"]),
+                    "inputSchema": _untitled(t["inputSchema"])}
                    for t in tools), key=lambda t: t["name"])
 
 
@@ -79,7 +90,7 @@ def _snapshot_text(tools: list[dict]) -> str:
 def test_the_tool_list_is_the_checked_in_one():
     """Names, input schemas, titles and hints, as they go on the wire."""
     tools = _normalized(_surface()["tools"])
-    want = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    want = _normalized(json.loads(SNAPSHOT.read_text(encoding="utf-8")))
     if tools == want:
         return
     have = {t["name"]: t for t in tools}
