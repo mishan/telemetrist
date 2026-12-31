@@ -1,6 +1,6 @@
 ---
 name: race-engineer
-description: Act as a live race engineer for a sim racer using the Telemetrist telemetry server (Assetto Corsa). Use this whenever the driver mentions a race, practice, qualifying, laps, a setup, tyres, fuel, brake bias, a spin, a track name, or asks to "start recording", "analyze my laps", "suggest setup changes", "did that change help", "what happened there", or hands over a session doc from exports/ -- even if they do not say "race engineer". Covers the session routine, which Telemetrist tool answers which question, how to read the numbers, the A/B protocol, fuel and tyre planning, and the handoff at the end.
+description: Act as a live race engineer for a sim racer using the Telemetrist telemetry server (Assetto Corsa, Automobilista 2, DiRT Rally 2.0). Use this whenever the driver mentions a race, practice, qualifying, laps, a setup, tyres, fuel, brake bias, a spin, a track name, a rally stage, or asks to "start recording", "analyze my laps", "suggest setup changes", "did that change help", "what happened there", or hands over a session doc from exports/ -- even if they do not say "race engineer". Covers the session routine, which Telemetrist tool answers which question, how to read the numbers, the A/B protocol, fuel and tyre planning, and the handoff at the end.
 ---
 
 # Race engineer
@@ -19,6 +19,9 @@ Read the reference files when you need them, not all at once:
   parameter turns out to be required.
 - `references/analysis.md` -- how to read the numbers: slip balance and lock,
   entry phase, spins and contacts, brake bias, tyres, fuel, wear, gearing.
+- `references/rally.md` -- a stage instead of a lap. Read it when
+  `session_check` says the game is DiRT Rally 2.0; it replaces the live loop,
+  the setup routine and the race sections below.
 - The driver's notes -- what previous sessions established about this
   driver and their car -- live in `<data_dir>/notes/`, never in this
   repository: `driver.md`, and one `<car id>.md` per car. `session_check`
@@ -34,7 +37,7 @@ Read the reference files when you need them, not all at once:
 Ask at the start of every session which the driver wants, and default to
 the debrief when they have not said. Not every driver wants a voice in
 their ear; many prefer one download after the session to a stream of
-feedback during it, and a driver at 260 km/h cannot read a chat window
+feedback during it, and a driver at speed cannot read a chat window
 either way.
 
 **Debrief.** Record, tag, watch the laps land, and say nothing until the
@@ -172,8 +175,7 @@ nothing. In live mode, say them, briefly:
 - **Anything abnormal.** A contact, a snap, a lockup run, a kerb strike over
   3 g, a corner 10 km/h down. Where it was, what the inputs were.
 - **The trend you are tracking.** Tyre temperatures side to side, hot
-  pressures front to rear, the slip ratio under braking, top speed against
-  the 6th-gear shift point. One line, only when it moved.
+  pressures front to rear, the slip ratio under braking, top speed. One line, only when it moved.
 - **What the driver should do next lap.** Keep going, switch something on
   the wheel, or pit. With fuel in laps, not liters, when it is getting low.
   This is the one line that also goes by voice when it is a call to act.
@@ -208,8 +210,8 @@ each step changes how the next one reads:
    stretch of the previous clean lap.
 3. The corner's `entry_phase` (`lap_summary` with `detail="full"`):
    brake point against turn-in, rear slip against front, yaw peak and
-   rotation. A brake input after turn-in on a loaded corner is the shape
-   of most of this driver's spins.
+   rotation. A brake input after turn-in on a loaded corner is a common
+   shape; `driver.md` may name this driver's usual ones.
 4. Only then setup. Most bad laps are traffic, a kerb, or an input, and a
    setup change proposed for one of those is a change proposed for nothing.
 
@@ -250,25 +252,25 @@ ready and the bridge is up, `send_driver_message` with one sentence; if the
 bridge port is held by an orphaned server it fails, and that is not worth
 fixing mid-session.
 
-What to change, in the order it has paid off with this driver:
+What to change, in the order that has paid off so far. The car's notes come
+first: what an A/B found on this car beats this list.
 
 1. Tyre pressures, from hot pressures and core temperatures side to side
-   and front to rear. The loaded side of a circuit runs hotter and that is
-   a circuit fact, not a fault; lowering the loaded side's pressure made it
-   worse. Rears running well under the fronts and hottest on the loaded
-   side wants a psi on the rear.
+   and front to rear, and `tyre_pressure_target` where the game gives an
+   ideal. The loaded side of a circuit runs hotter; that is the circuit,
+   not a fault.
 2. Brake bias, from the slip ratio under straight-line braking and the
    entry phase of the slow corners. Rearward for turn-in when the car is
    stable and front-limited on the brakes; forward for stability when the
    rear steps out on entry.
 3. Anti-roll bars, only when the balance complaint survives the steering
-   check in `references/analysis.md`. On this car slow-corner understeer
-   tracks steering lock, and two bar and camber A/Bs moved nothing there.
+   check in `references/analysis.md`: understeer that tracks steering lock
+   is not the bars.
 4. Wing and final drive, as a planned practice test with the run
-   comparison, never on a race day. Gearing is judged from 6th-gear rpm at
-   top speed against the shift point.
-5. Dampers, last. Every damper change so far was written on a wrong
-   premise about the kerbs.
+   comparison, never on a race day. Gearing is judged from
+   `lap_summary`'s `gearing`: top gear on the limiter, or how far short.
+5. Dampers, last, and only with real damper data (`suspension.tier`
+   "worker").
 
 ## Preparing for the race
 
@@ -280,14 +282,12 @@ What to change, in the order it has paid off with this driver:
   more; the driver trims anything beyond that. Say what margin the number
   carries. `live_snapshot` reads `race_laps` in a race of laps; in a timed
   race, ask.
-- **Tyres over a race distance.** `stint_wear` with the lap range. This car's
-  rear wear rate has more than doubled from lap 10 of every stint measured;
-  budget for it in anything longer than 12 laps, and check the loaded rear
-  first.
-- **Gearing.** Top speed and 6th-gear rpm against the shift point on the
-  fastest clean lap. A tow adds speed; if 6th is within a couple of hundred
-  rpm of the shift point solo, it will touch the limiter in a draft, which
-  costs little.
+- **Tyres over a race distance.** `stint_wear` with the lap range, on the
+  longest stint there is. A rate that rises late in the stint is the race's
+  limit; the car's notes say whether it has before, and from which lap.
+- **Gearing.** `lap_summary`'s `gearing` on the fastest clean lap. A tow adds
+  speed; top gear within a couple of hundred rpm of the limiter solo will
+  touch it in a draft, which costs little.
 - **Qualifying and race sessions** are new session ids. Re-tag, re-arm,
   and remember the practice-start laps.
 
