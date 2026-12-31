@@ -51,6 +51,38 @@ from . import db, line_map, ports, stage_calls
 from .text import untrusted
 
 
+class BodyDrainingHandler(BaseHTTPRequestHandler):
+    """Reads what is left of a request's body before answering it.
+
+    Closing a connection with a body unread resets it, and the client can
+    lose the refusal that would have told it what went wrong.
+    """
+
+    _unread = 0
+
+    def parse_request(self):
+        ok = super().parse_request()
+        if ok:
+            try:
+                self._unread = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                self._unread = 0
+        return ok
+
+    def read_body(self, n: int) -> bytes:
+        self._unread = 0
+        return self.rfile.read(n)
+
+    def send_response(self, code, message=None):
+        left, self._unread = min(self._unread, DRAIN_LIMIT_BYTES), 0
+        while left > 0:
+            got = self.rfile.read(min(65536, left))
+            if not got:
+                break
+            left -= len(got)
+        super().send_response(code, message)
+
+
 class _ExclusiveHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer that refuses to share its port.
 
@@ -143,9 +175,9 @@ SUSPENSION_PRUNE_EVERY = 200
 # batch measures ~300KB; 4MB is generous for that and still bounded.
 MAX_BODY_BYTES = 4 * 1024 * 1024
 
-# How much of an oversized body we're willing to read and throw away so the
-# client can receive its 400 instead of a broken pipe. Past this, hanging up
-# is the right answer.
+# How much of an unread body we're willing to read and throw away so the
+# client can receive its refusal instead of a broken pipe. Past this,
+# hanging up is the right answer.
 DRAIN_LIMIT_BYTES = 64 * 1024 * 1024
 
 # Windows holds a closed listening socket in TIME_WAIT for up to four
@@ -494,7 +526,7 @@ class Bridge:
     def start(self):
         bridge = self
 
-        class Handler(BaseHTTPRequestHandler):
+        class Handler(BodyDrainingHandler):
             def log_message(self, *a):  # keep stdio clean: it's MCP's channel
                 pass
 
@@ -533,26 +565,12 @@ class Bridge:
                 if n < 0:
                     return None
                 if n > MAX_BODY_BYTES:
-                    # Drain before refusing. Writing the response while the
-                    # client is still sending fills the socket buffer and
-                    # the client dies with a broken pipe instead of reading
-                    # the 400 that would have told it what went wrong.
-                    self._drain(n)
                     return None
                 try:
-                    parsed = json.loads(self.rfile.read(n)) if n else {}
+                    parsed = json.loads(self.read_body(n)) if n else {}
                 except ValueError:  # covers json.JSONDecodeError
                     return None
                 return parsed if isinstance(parsed, dict) else None
-
-            def _drain(self, n: int, chunk: int = 65536):
-                remaining = min(n, DRAIN_LIMIT_BYTES)
-                while remaining > 0:
-                    got = self.rfile.read(min(chunk, remaining))
-                    if not got:
-                        break
-                    remaining -= len(got)
-                self.close_connection = True
 
             # The LAN listener's secret first path segment; None on localhost.
             token = None

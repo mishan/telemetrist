@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support import (FakeCollector, get, make_session, post,  # noqa: E402
-                     run_module, temp_db)
+                     post_body_late, run_module, temp_db)
 
 from telemetrist import bridge as B, db  # noqa: E402
 
@@ -142,6 +142,19 @@ def test_requests_a_web_page_could_send_are_refused():
             assert not conn.execute("SELECT 1 FROM notes").fetchall()
             assert "message" in get(br.port, "/status")
             print("  cross-site and rebound-host requests -> 403")
+        finally:
+            br.stop()
+            conn.close()
+
+
+def test_a_refusal_waits_for_the_body_so_the_client_can_read_it():
+    with temp_db() as path:
+        conn = db.connect(path)
+        br, _ = _recording_bridge(path, conn)
+        try:
+            for headers in ({"Content-Type": "text/plain"},
+                            {"Host": "evil.example"}):
+                assert post_body_late(br.port, "/note", headers) == 403
         finally:
             br.stop()
             conn.close()

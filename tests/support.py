@@ -11,6 +11,7 @@ import http.client
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import time
@@ -409,6 +410,23 @@ def post(port, path, obj=None, raw=None):
         return resp.status, json.loads(payload)
     except ValueError:
         return resp.status, payload
+
+
+def post_body_late(port, path, headers):
+    """The status of a POST whose body arrives after its headers, as it can
+    from any client. A server that answers without reading it resets the
+    connection, and the client may never see the answer."""
+    body = b'{"a": 1}'
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall("".join(
+            [f"POST {path} HTTP/1.1\r\n"]
+            + [f"{k}: {v}\r\n" for k, v in
+               {"Host": f"127.0.0.1:{port}", "Content-Length": len(body),
+                **headers}.items()] + ["\r\n"]).encode())
+        for byte in body:
+            time.sleep(0.05)
+            s.sendall(bytes([byte]))
+        return int(s.makefile("rb").readline().split()[1])
 
 
 def get(port, path):

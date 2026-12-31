@@ -17,7 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from support import FakeCollector, make_session, run_module  # noqa: E402
+from support import (FakeCollector, make_session, post_body_late,  # noqa: E402
+                     run_module)
 
 from telemetrist import bridge as B, db, lapseer, ports, setups  # noqa: E402
 
@@ -348,6 +349,18 @@ def test_a_post_that_is_not_json_is_refused():
         assert _files(docs) == [], _files(docs)
         code, _, hdr = _req(srv.port, "OPTIONS", "/lapseer/v1/setup")
         assert "access-control-allow-origin" not in hdr
+    _with_server(t)
+
+
+def test_a_refusal_waits_for_the_body_so_the_page_can_read_it():
+    def t(srv, docs):
+        js = {"Content-Type": "application/json"}
+        for path, headers, want in (
+                ("/lapseer/v1/setup", {"Content-Type": "text/plain"}, 415),
+                ("/lapseer/v1/setup", {**js, "Host": "evil.example"}, 403),
+                ("/lapseer/v1/nothing", js, 404)):
+            got = post_body_late(srv.port, path, headers)
+            assert got == want, (path, headers, got)
     _with_server(t)
 
 
