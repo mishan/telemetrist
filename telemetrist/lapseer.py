@@ -34,12 +34,11 @@ import os
 import re
 import threading
 import time
-from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import unquote
 
 from . import circuit, db, lapseer_web, setups
-from .bridge import _ExclusiveHTTPServer
+from .bridge import BodyDrainingHandler, _ExclusiveHTTPServer
 
 API_VERSION = 1
 API_MINOR = 1
@@ -397,7 +396,7 @@ class LapseerServer:
     def start(self):
         srv = self
 
-        class Handler(BaseHTTPRequestHandler):
+        class Handler(BodyDrainingHandler):
             server_version = "telemetrist-lapseer"
             sys_version = ""
 
@@ -572,7 +571,7 @@ class LapseerServer:
                 if not 0 < n <= MAX_BODY_BYTES:
                     return self._send(413 if n > 0 else 400,
                                       {"error": "bad body length"})
-                raw = self.rfile.read(n)
+                raw = self.read_body(n)
                 if len(raw) != n:
                     return self._send(400, {"error": "incomplete body"})
                 try:

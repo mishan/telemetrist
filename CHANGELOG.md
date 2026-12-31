@@ -86,6 +86,9 @@ and the setup files may still change between minor versions.
 
 ### Fixed
 
+- A request that the pit wall or LapSeer's port refuses always gets its answer.
+  Refusing it before its body had arrived could reset the connection, and
+  the page saw a dropped connection instead of the reason.
 - In DiRT Rally 2.0, `chassis_report` finds locked wheels, and no longer
   reads wheelspin as understeer: the game sends each wheel's speed against
   the car's, which is not the combined slip Assetto Corsa gives.
