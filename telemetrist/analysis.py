@@ -1472,7 +1472,8 @@ STOP_MIN_MS = 800
 # Stops this close together are one incident: stuck, or turning round.
 STOP_JOIN_M = 40.0
 # No samples are stored while the game is paused, and the clock runs on.
-STOP_MAX_GAP_MS = 1000
+# Longer than the spacing of a lap thinned as far as retention goes, 1.28 s.
+STOP_MAX_GAP_MS = 2000
 
 
 def stops(samples: list[dict]) -> list[dict]:

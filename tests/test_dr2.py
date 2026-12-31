@@ -1007,6 +1007,19 @@ def test_a_pause_is_not_time_stopped():
     assert seconds(0) == [(2.0, 1)] == seconds(60_000), seconds(60_000)
 
 
+def test_a_thinned_lap_keeps_its_stops():
+    from telemetrist import analysis, retention
+    from telemetrist.collector import TARGET_HZ
+    speeds = [90.0] * 500 + [0.0] * 500 + [90.0] * 500
+    samples = [{"t_ms": i * 1000 // TARGET_HZ, "norm_pos": i / 2000,
+                "speed_kmh": v} for i, v in enumerate(speeds)]
+    for stride in (1, *retention.STRIDE_LADDER):
+        got = analysis.stops(samples[::stride])
+        assert len(got) == 1, (stride, got)
+        assert abs(got[0]["seconds"] - 20) <= 2 * stride / TARGET_HZ, \
+            (stride, got)
+
+
 def test_the_end_of_a_stage_is_not_its_start():
     from telemetrist import places
     got = places.place([{"pos": 1.0}, {"from": 0.5, "to": 1.0}], 10000, [],
