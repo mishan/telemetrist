@@ -1,10 +1,11 @@
 # The Telemetrist tools, by the question they answer
 
-Thirty-nine tools. They fall into nine groups. For each: what to pass,
+Thirty-nine tools, in nine groups. For each: what to pass,
 what to read in the reply, and the traps.
 Every optional parameter takes null as "the default", so passing one
 explicitly is always safe; a call refused for a missing parameter is fixed
-by adding it, not by skipping the call. Every parameter that takes several
+by adding it, not by skipping the call. A reply with `unsupported` means the
+game does not send what the tool needs: say so, and do not retry. Every parameter that takes several
 lap ids takes the same shapes: one id, a list, "87,88", "87 88" or "87-90".
 
 ## Contents
@@ -115,16 +116,8 @@ against every saved file for this car and track. Needs the in-game app to
 have seen the setup screen. Reports several candidates when files are
 identical, and the car's setup legality. Pass `session_id` explicitly.
 
-**`set_session_setup(setup_name, session_id, car, values)`** -- in DiRT Rally 2.0,
-the car is recognized and wins over the name given, except where two share
-their figures ("A or B": pass the right one as `car`) or the list lacks it.
-The setup stays on every run, across stages and restarts, until it or the car
-changes. `car="(Ann)"` names the driver alone, whose times are then kept
-apart. `values` holds what the setup screen shows, {setting: value}, one page
-at a time; read them off the driver's pictures and ask about any that is not
-legible. `setup_mismatch` on a run means its gearing or suspension differs from
-the first run on that name: ask what was changed, do not rename it yourself. `car` with a `session_id` names a stored
-session's car, once; ask the driver which.
+**`set_session_setup(setup_name, session_id, car, values)`** -- `car` and
+`values` are for DiRT Rally 2.0, which reports neither: see `rally.md`.
 
 Forward only. Laps from
 now carry the name; nothing already stored changes, including unlabeled
@@ -164,9 +157,15 @@ bad lap needs (`entry_phase`, front and rear slip, steer, entry and exit
 points, the fractions, `corner_detection`). Read in this order:
 
 - `usable_for_timing` and `not_usable_because`; `ran_wide` and
-  `track_limits` (wheels out, excursions, milliseconds off).
+  `track_limits` (wheels out, excursions, milliseconds off, and `at`: where
+  each one was, with its own `ms`). Both are missing where the game does not
+  report wheels off the track, which is not a clean lap.
+- `stops`: where the car nearly stopped once under way (under 8 km/h for
+  0.8 s), `seconds` in all and `times` it happened there. Often a spin or
+  a crash; read these places first.
 - `contacts_inferred` (see group 6) before anything else about a bad lap.
-- `corners[]`: each has `turn` (the session's label, quote this), `name`,
+- `corners[]` (on a rally stage the 12 slowest, `corners_listed` says of how
+  many; "full" has all): each has `turn` (the session's label, quote this), `name`,
   `direction` ("left" or "right"), `gear`, `min_speed_kmh`, `apex_m`,
   `brake_before_turn_in_m`, `throttle_on_m`, `slip_balance` (positive front
   slides more), `peak_lat_g` and `body_slip_peak_deg`. Full adds `corner`
@@ -253,8 +252,8 @@ be read carries its own `error` and leaves the others.
   reports attitude against the world, and the fit's free intercept moves
   the constant part of banking, camber and rake into
   `static_offset_deg`, but banking that rises with cornering load stays
-  in the slope. It was useless at Kyalami and Interlagos and is only
-  comparable between laps at the same circuit. Check `fit_r2` before
+  in the slope. Only comparable between laps at the same circuit, and
+  useless at some. Check `fit_r2` before
   quoting a gradient. Squat under power is left out of `dive_deg_per_g`;
   it is a rear-suspension question.
 - "suspension": damper histograms, ride height, roll balance.
@@ -353,7 +352,7 @@ drops ran-wide laps (worth it when the question is a clean lap time); it
 does not drop contact laps. `include_invalid=false` is honored as
 `clean_laps_only=true`, and the reply says so.
 
-What a "within noise" is worth, against this driver's own spread: a
+What a "within noise" is worth, on one driver's typical spread: a
 2.2-point front load transfer change (a rear bar, against 0.3 of noise) is
 caught 29% of the time at two laps a side and 97% at three. A 500 ms lap
 gain against a 0.25 s spread is caught 3% at two laps, 11% at three, 39%
@@ -474,12 +473,15 @@ game spikes on the reset. Distance and speed are in the entry; read them.
 
 ## 7. Setup files and the setup screen
 
-**`list_setups(car, track)`**, **`read_setup(car, track, name)`** -- internal
-folder names (`ac_friends_honda_nsx_gt3_evo`, `lilski_watkins_glen`). The
+**`read_setup(car, track, name)`** -- without a `name`, the saved `setups`
+there; with one, its values. Internal folder names
+(`ks_mazda_mx5_cup`, `ks_nordschleife`). The
 setup folder is per track, so a setup carried to a new circuit has to be
 copied there by the driver, and the file name may still say the old track.
 
-**`setup_ranges(car)`** -- legal min, max, step per entry in file units,
+**`setup_ranges(car, fields)`** -- pass `fields` ("ARB", or ["CAMBER",
+"TOE"]) for the entries being changed; the whole car is some 30,000
+characters. Legal min, max, step per entry in file units,
 plus `display_multiplier`, `show_clicks_mode` and `display` with its
 `source`: "observed" (read off the screen), "observed_offset" (one
 reading: the zero is corrected, the scale is still the game's), "game"
@@ -519,9 +521,7 @@ or the two ends, makes it `observed`. Where the game reports no
 scale at all, one reading is kept but leaves it `still_unknown`. Forget a
 misreading at once: a wrong observation is worse than none, because the
 mapping fitted from it is stated with confidence.
-Known on this car: camber stored in tenths of a degree (-40 is -4.0),
-FINAL_RATIO 0/1/2 shows 171/181/191 mph as 6th-gear top speed, brake bias
-is percent front.
+What is already known of a car's entries is in its notes.
 
 ## 8. The driver's side
 

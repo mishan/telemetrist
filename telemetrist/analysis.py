@@ -1466,6 +1466,49 @@ def tread_and_camber(samples: list[dict], w: str) -> dict:
     return out
 
 
+# Under this a car at racing speed has stopped, for what the driver cares.
+STOPPED_KMH = 8.0
+STOP_MIN_MS = 800
+# Stops this close together are one incident: stuck, or turning round.
+STOP_JOIN_M = 40.0
+
+
+def stops(samples: list[dict]) -> list[dict]:
+    """Where the car nearly stopped once it was under way, and for how long.
+
+    `pos` is where it first did; `seconds` adds up every stop of the
+    incident, and `times` counts them.
+    """
+    out, start, moved, far = [], None, 0.0, 0.0
+    under_way = False
+    for i, s in enumerate(samples):
+        if i:
+            dt = s["t_ms"] - samples[i - 1]["t_ms"]
+            step = (s["speed_kmh"] or 0.0) / 3.6 * max(0, dt) / 1000
+            moved += step
+        speed = s["speed_kmh"] or 0.0
+        under_way = under_way or speed > 30.0
+        if under_way and speed < STOPPED_KMH and i + 1 < len(samples):
+            if start is None:
+                start = s
+            continue
+        if start is None:
+            continue
+        ms = s["t_ms"] - start["t_ms"]
+        if ms >= STOP_MIN_MS:
+            if out and moved - far <= STOP_JOIN_M:
+                out[-1]["seconds"] += ms / 1000
+                out[-1]["times"] += 1
+            else:
+                out.append({"pos": round(start["norm_pos"], 4),
+                            "seconds": ms / 1000, "times": 1})
+            far = moved
+        start = None
+    for stop in out:
+        stop["seconds"] = round(stop["seconds"], 1)
+    return out
+
+
 def lap_summary(lap: dict, samples: list[dict],
                 reference_peak_g: float | None = None,
                 reference_laps: int = 0,

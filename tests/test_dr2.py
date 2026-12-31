@@ -426,7 +426,6 @@ def lap(n, speed):
 ids = [lap(n, 100.0 + n) for n in range(1, 9)]
 print(json.dumps({
     "lap_summary": json.loads(server.lap_summary(ids[-1])),
-    "stint_wear": json.loads(server.stint_wear(sid)),
     "compare_runs": json.loads(server.compare_runs(ids[:4], ids[4:])),
     "lap_trace": json.loads(server.lap_trace(
         ids[-1], channels=["speed_kmh", "press_fl", "core_rr", "ride_f"])),
@@ -523,6 +522,71 @@ print(json.dumps({
     "map": len(line_map.build(conn, sid)["laps"][0]["lockups"]),
 }))
 """
+
+
+_STAGE_PROBE = """
+import json
+from telemetrist import db, server
+from telemetrist.db import SAMPLE_COLUMNS
+
+conn = server._conn
+sid = db.create_session(conn, car="", track="stage 4000 m", track_config="",
+                        tyre_compound="", air_temp=None, road_temp=None,
+                        sim="dr2")
+conn.execute("UPDATE sessions SET track_length_m = 4000 WHERE id = ?", (sid,))
+server._active_session = lambda explicit=None: sid
+
+# Twenty corners, the car standing still on the line, and stopped twice at
+# 2 km and once at 3 km.
+rows, t = [], 0
+def tick(pos, speed, lat=0.0):
+    global t
+    row = dict.fromkeys(SAMPLE_COLUMNS[1:], 0.0)
+    row.update(t_ms=t, norm_pos=pos, speed_kmh=speed, gas=1.0, acc_lat=lat)
+    rows.append(tuple(row[c] for c in SAMPLE_COLUMNS[1:]))
+    t += 40
+for _ in range(50):
+    tick(0.0, 0.0)
+for i in range(2000):
+    pos = i / 2000
+    corner = i % 100
+    tick(pos, 60.0 + i // 100 if 40 <= corner < 60 else 90.0,
+         1.0 if 40 <= corner < 60 else 0.0)
+    for at, ticks in ((1000, 50), (1004, 25), (1500, 100)):
+        if i == at:
+            for _ in range(ticks):
+                tick(pos, 0.0)
+lap = db.store_lap(conn, sid, 1, t, True, rows)
+read = lambda f, *a, **k: json.loads(f(*a, **k))
+print(json.dumps({
+    "summary": read(server.lap_summary, lap),
+    "full": read(server.lap_summary, lap, "full"),
+    "compare": read(server.compare_laps, lap, lap),
+    "row": read(server.list_laps)[0], "card": server._lap_card(lap),
+    "trace": read(server.lap_trace, lap, from_m=3900, to_m=4000),
+    "fuel": read(server.fuel_plan, 5), "wear": read(server.stint_wear)}))
+"""
+
+
+def test_a_stage_reads_as_a_road_not_a_lap():
+    got = _probe(_STAGE_PROBE)
+    s = got["summary"]
+    assert [(x["seconds"], x["times"]) for x in s["stops"]] == \
+        [(3.0, 2), (4.0, 1)], s["stops"]
+    assert s["stops"][0]["where"] == "2.00 km into the stage", s["stops"]
+    # The slowest corners, in the order driven, and all of them on request.
+    speeds = [c["min_speed_kmh"] for c in s["corners"]]
+    assert len(speeds) == 12 and speeds == sorted(speeds), speeds
+    assert "of 20" in s["corners_listed"], s["corners_listed"]
+    assert all("km into the stage" in c["where"] for c in s["corners"])
+    assert len(got["full"]["corners"]) == 20
+    assert len(got["compare"]["corners"]) == 12, got["compare"]
+    assert got["trace"]["to_where"] == "4.00 km into the stage"
+    # Wheels off the road are stored as 0: unknown, not a clean run.
+    assert "ran_wide" not in s and "track_limits" not in s, s
+    assert got["row"]["ran_wide"] is None and got["card"]["ran_wide"] is None
+    assert got["fuel"]["unsupported"] == "fuel", got["fuel"]
+    assert got["wear"]["unsupported"] == "tyres", got["wear"]
 
 
 def test_a_locked_wheel_shows_and_wheelspin_is_not_understeer():

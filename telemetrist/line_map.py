@@ -307,10 +307,11 @@ def off_track(samples: list[dict], sim: str = "ac") -> list[dict]:
             start = i
         elif not out and start is not None:
             a, b = samples[start], samples[i - 1]
-            if ((b.get("t_ms") or 0) - (a.get("t_ms") or 0) + step
-                    >= min_ms and a.get("norm_pos") is not None):
+            ms = (b.get("t_ms") or 0) - (a.get("t_ms") or 0) + step
+            if ms >= min_ms and a.get("norm_pos") is not None:
                 runs.append({"from": round(a["norm_pos"], 4),
-                             "to": round(b.get("norm_pos") or a["norm_pos"], 4)})
+                             "to": round(b.get("norm_pos") or a["norm_pos"], 4),
+                             "ms": round(ms)})
             start = None
     return runs
 

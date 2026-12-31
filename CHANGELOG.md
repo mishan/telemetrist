@@ -71,11 +71,29 @@ and the setup files may still change between minor versions.
   measured. It is the tyre file's ideal, not a claim about lap time.
   Needs the updated in-game app.
 
+- `lap_summary` says where each excursion was and how long it lasted
+  (`track_limits.at`), and where the car nearly stopped (`stops`).
+- The race-engineer skill has a guide to rallying, `references/rally.md`.
+- `setup_ranges` takes `fields`, to list only the entries asked about.
+
+### Changed
+
+- `list_setups` is now `read_setup` without a name.
+- On a rally stage a place is said in kilometers from the start, and
+  `lap_summary` and `compare_laps` list twelve corners unless asked for all.
+- The race-engineer skill no longer carries figures from one car and driver;
+  those belong in the notes kept for each.
+
 ### Fixed
 
 - In DiRT Rally 2.0, `chassis_report` finds locked wheels, and no longer
   reads wheelspin as understeer: the game sends each wheel's speed against
   the car's, which is not the combined slip Assetto Corsa gives.
+- `fuel_plan` and `stint_wear` say a game does not send fuel or tyre data,
+  rather than advising on Assetto Corsa's terms, and a DiRT Rally 2.0 run is
+  no longer reported as never having run wide.
+- A place just outside a very short turn no longer reads as thousands of
+  meters after its turn-in.
 - `write_setup` files the tyre setting under `[TYRES]`, the name setup
   files use, whether it is given as `TYRES` or as the setup screen's
   `COMPOUND`. It used to drop `TYRES` as unknown and write `COMPOUND`,

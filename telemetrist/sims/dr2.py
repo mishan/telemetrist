@@ -29,6 +29,11 @@ from .dr2_names import CARS, STAGES
 
 TITLE = "DiRT Rally 2.0"
 CAPABILITIES: dict = {}
+# What the packet leaves out that the lap tools otherwise read. Wheels off
+# the road are stored as 0 too, which must not read as a clean run.
+LACKS = ("tyres", "fuel", "track_limits")
+# A road from A to B: a turn past the finish is not the next one.
+STAGES_NOT_LAPS = True
 # A wheel's slip here is its speed against the car's: 0 rolling, above 0
 # spinning, -1 stopped. It says when a wheel locks, not which axle slides in
 # a corner, which is what the other games' slip is read for.
