@@ -147,6 +147,7 @@ def where(pos: float, length_m: float, turns: list[dict]) -> str:
     def m(frac):
         return round(frac * length_m)
 
+    pos %= 1.0
     usable = [t for t in turns
               if t.get("turn") and _is_fraction(t.get("apex_pos"))]
     if not usable:
@@ -245,12 +246,12 @@ def _place_dict(d: dict, length_m: float, turns: list[dict],
         return out
     for a, b in SPANS:
         if isinstance(d.get(a), float) and isinstance(d.get(b), float):
-            out["where"] = (f"from {say(d[a] % 1.0, length_m, turns)} "
-                            f"to {say(d[b] % 1.0, length_m, turns)}")
+            out["where"] = (f"from {say(d[a], length_m, turns)} "
+                            f"to {say(d[b], length_m, turns)}")
             return out
     pos = next((d[k] for k in WHERE_FROM if _is_fraction(d.get(k))), None)
     if pos is not None:
-        out["where"] = say(pos % 1.0, length_m, turns)
+        out["where"] = say(pos, length_m, turns)
     return out
 
 

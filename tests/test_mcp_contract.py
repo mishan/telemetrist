@@ -107,7 +107,9 @@ def test_the_tool_list_is_the_checked_in_one():
 
 def test_the_tool_list_and_instructions_fit_their_budgets():
     surface = _surface()
-    tools = _normalized(surface["tools"])
+    # With the titles _normalized leaves out: a client is sent them too.
+    tools = [{**t, "description": inspect.cleandoc(t["description"])}
+             for t in surface["tools"]]
     size = len(json.dumps(tools, separators=(",", ":"), ensure_ascii=False))
     assert size <= TOOLS_LIST_BUDGET, size
     assert len(tools) <= TOOL_COUNT_BUDGET, len(tools)

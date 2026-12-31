@@ -1941,13 +1941,15 @@ def set_session_setup(setup_name: str, session_id: int | None = None,
                                 f"is; leave car out"})
     if session_id is None and not sims.names_car(SIM):
         was = db.driving(_conn)
-        now = db.set_driving(_conn, SIM, car, untrusted(setup_name, 60))
+        name = untrusted(setup_name, 60)
+        if values and not (name and any(
+                db.car_and_driver(c or "")[0] for c in (car, was["car"]))):
+            return _j({"error": "values need the car and a setup name"})
+        now = db.set_driving(_conn, SIM, car, name)
         out = {"ok": True, **now,
                "applies_to": "every run stored from now on, on any stage, "
                              "until changed"}
         if values:
-            if not now["car"] or not now["setup_name"]:
-                return _j({"error": "values need the car and a setup name"})
             db.save_screen_setup(
                 _conn, now["car"], now["setup_name"],
                 {untrusted(k, 60): untrusted(v, 60) if isinstance(v, str)

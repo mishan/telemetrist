@@ -1471,6 +1471,8 @@ STOPPED_KMH = 8.0
 STOP_MIN_MS = 800
 # Stops this close together are one incident: stuck, or turning round.
 STOP_JOIN_M = 40.0
+# No samples are stored while the game is paused, and the clock runs on.
+STOP_MAX_GAP_MS = 1000
 
 
 def stops(samples: list[dict]) -> list[dict]:
@@ -1479,22 +1481,23 @@ def stops(samples: list[dict]) -> list[dict]:
     `pos` is where it first did; `seconds` adds up every stop of the
     incident, and `times` counts them.
     """
-    out, start, moved, far = [], None, 0.0, 0.0
+    out, start, ms, moved, far = [], None, 0, 0.0, 0.0
     under_way = False
     for i, s in enumerate(samples):
         if i:
             dt = s["t_ms"] - samples[i - 1]["t_ms"]
-            step = (s["speed_kmh"] or 0.0) / 3.6 * max(0, dt) / 1000
-            moved += step
+            if not 0 <= dt <= STOP_MAX_GAP_MS:
+                dt = 0
+            moved += (s["speed_kmh"] or 0.0) / 3.6 * dt / 1000
+            ms += dt
         speed = s["speed_kmh"] or 0.0
         under_way = under_way or speed > 30.0
         if under_way and speed < STOPPED_KMH and i + 1 < len(samples):
             if start is None:
-                start = s
+                start, ms = s, 0
             continue
         if start is None:
             continue
-        ms = s["t_ms"] - start["t_ms"]
         if ms >= STOP_MIN_MS:
             if out and moved - far <= STOP_JOIN_M:
                 out[-1]["seconds"] += ms / 1000

@@ -52,7 +52,8 @@ DB_PATH = config.data_dir() / "telemetry.db"
 
 QUERY = ("select id, session_id, lap_number, lap_time_ms, invalid, out_lap,"
          " pitted, complete from laps where session_id >= ? order by id")
-NOTES = "select lap_id, note from setup_traces where note != ''"
+NOTES = ("select t.lap_id, t.note from setup_traces t join laps l"
+         " on l.id = t.lap_id where t.note != '' and l.session_id >= ?")
 
 
 def fmt(ms):
@@ -68,11 +69,11 @@ def line(row):
             f"pit={int(bool(pitted))}" + ("" if complete else " unfinished=1"))
 
 
-def notes(conn):
+def notes(conn, since):
     """Runs that do not match their setup's name; none in a database from
     before they were checked."""
     try:
-        return conn.execute(NOTES).fetchall()
+        return conn.execute(NOTES, (since,)).fetchall()
     except sqlite3.OperationalError:
         return []
 
@@ -133,7 +134,7 @@ def main(argv=None):
                     if since is None:
                         since = active_session(conn)
                     rows = conn.execute(QUERY, (since,)).fetchall()
-                    marks = notes(conn)
+                    marks = notes(conn, since)
                 finally:
                     conn.close()
             except sqlite3.Error as e:

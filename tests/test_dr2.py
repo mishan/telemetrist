@@ -10,6 +10,7 @@ import json
 import math
 import os
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -944,7 +945,9 @@ def test_a_setups_values_are_kept_and_compared():
     def name(setup, **kw):
         return json.loads(s.set_session_setup(setup, **kw))
     try:
-        assert "error" in name("v1", values={"Front springs": 20.0})
+        for car in (None, "(Ann)"):
+            assert "error" in name("v1", car=car, values={"Brake bias": 1})
+            assert s.db.driving(s._conn) == {"car": "", "setup_name": ""}
         name("v1", car="Fiesta R5 (Ann)", values={"Front springs": 20.0})
         got = name("v1", values={"Brake bias": "60%"})
         assert got["values"] == {"Front springs": 20.0, "Brake bias": "60%"}
@@ -961,6 +964,69 @@ def test_a_setups_values_are_kept_and_compared():
         s._conn.execute("DELETE FROM driving")
         s._conn.execute("DELETE FROM screen_setups")
         s._conn.commit()
+
+
+def test_two_servers_saving_pages_of_one_setup_keep_both():
+    from support import temp_db
+    from telemetrist import db
+    with temp_db() as path:
+        one, two = db.connect(path), db.connect(path)
+        two.execute("PRAGMA busy_timeout=0")
+        read, blocked = db.screen_setup, []
+
+        def interrupted(conn, car, setup_name):
+            got = read(conn, car, setup_name)
+            if conn is one:
+                try:
+                    db.save_screen_setup(two, car, setup_name, {"b": 2})
+                except sqlite3.OperationalError:
+                    blocked.append(1)
+            return got
+        db.screen_setup = interrupted
+        try:
+            db.save_screen_setup(one, "Polo GTI", "v1", {"a": 1})
+        finally:
+            db.screen_setup = read
+        if blocked:
+            db.save_screen_setup(two, "Polo GTI", "v1", {"b": 2})
+        got = read(one, "Polo GTI", "v1")
+        one.close()
+        two.close()
+    assert got == {"a": 1, "b": 2}, got
+
+
+def test_a_pause_is_not_time_stopped():
+    from telemetrist import analysis
+
+    def seconds(pause_ms):
+        speeds = [90.0] * 50 + [0.0] * 50 + [90.0] * 50
+        return [(s["seconds"], s["times"]) for s in analysis.stops([
+            {"t_ms": i * 40 + (pause_ms if i >= 75 else 0),
+             "norm_pos": i / 200, "speed_kmh": v}
+            for i, v in enumerate(speeds)])]
+    assert seconds(0) == [(2.0, 1)] == seconds(60_000), seconds(60_000)
+
+
+def test_the_end_of_a_stage_is_not_its_start():
+    from telemetrist import places
+    got = places.place([{"pos": 1.0}, {"from": 0.5, "to": 1.0}], 10000, [],
+                       stage=True)
+    assert [g["where"] for g in got] == [
+        "10.00 km into the stage",
+        "from 5.00 km into the stage to 10.00 km into the stage"], got
+
+
+def test_the_watch_replays_setup_notes_of_the_sessions_asked_for():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import watch_laps
+    conn = sqlite3.connect(":memory:")
+    assert watch_laps.notes(conn, 1) == []
+    conn.executescript(
+        "CREATE TABLE laps (id, session_id);"
+        "CREATE TABLE setup_traces (lap_id, note);"
+        "INSERT INTO laps VALUES (1, 1), (2, 2), (3, 3);"
+        "INSERT INTO setup_traces VALUES (1, 'x'), (2, 'y'), (3, '');")
+    assert watch_laps.notes(conn, 2) == [(2, "y")]
 
 
 def test_the_pit_wall_names_the_car():

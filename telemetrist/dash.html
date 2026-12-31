@@ -123,14 +123,16 @@ function liveTiles(l){
   return t.join("");
 }
 
-let mapKey = null, typing = false;
-$("driving").addEventListener("input", () => { typing = true; $("name").textContent = "Set"; });
+let mapKey = null, typing = false, edits = 0;
+$("driving").addEventListener("input", () => { typing = true; edits++; $("name").textContent = "Set"; });
 $("driving").addEventListener("submit", async e => {
   e.preventDefault();
+  const sent = edits;
   try {
     const r = await fetch("dash/driving", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({car: $("car").value, setup_name: $("setup").value})});
     if (!r.ok) throw new Error();
+    if (edits !== sent) return;
     typing = false;
     $("name").textContent = "Saved";
   } catch (err) { $("name").textContent = "Not saved"; }

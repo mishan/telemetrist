@@ -411,6 +411,7 @@ class Collector:
 
         def trace_setup(lap_id):
             if names_car(sim.name):
+                travel.clear()
                 return
             try:
                 setup_traces.record(self._conn, lap_id, lap_samples,

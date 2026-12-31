@@ -1939,8 +1939,10 @@ def screen_setup(conn, car: str, setup_name: str) -> dict:
 def save_screen_setup(conn, car: str, setup_name: str, values: dict) -> dict:
     """Add `values` to those saved for the setup, a screen page at a time;
     a setting given again is replaced. Returns them all."""
-    merged = {**screen_setup(conn, car, setup_name), **values}
     with conn:
+        # Another server may be saving another page of it.
+        conn.execute("BEGIN IMMEDIATE")
+        merged = {**screen_setup(conn, car, setup_name), **values}
         conn.execute("INSERT OR REPLACE INTO screen_setups VALUES (?, ?, ?, ?)",
                      (car_and_driver(car)[0], setup_name,
                       json.dumps(merged), time.time()))

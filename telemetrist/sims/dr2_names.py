@@ -246,7 +246,7 @@ CARS = (
     ("BMW M2 Competition", 733.04, 146.61, 6),
     ("Chevrolet Camaro GT4.R", 759.22, 178.02, 6),
     ("Aston Martin V8 Vantage GT4", 733.04, 104.72, 6),
-    ("Ford Mustang GT4 Ford RS200", 863.94, 146.61, 6),
+    ("Ford Mustang GT4", 863.94, 146.61, 6),
     ("Peugeot 306 Maxi", 1151.92, 198.97, 6),
     ("Seat Ibiza Kit Car", 942.48, 136.14, 6),
     ("Volkswagen Golf Kitcar", 942.48, 125.66, 6),
