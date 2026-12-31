@@ -159,8 +159,15 @@ The game rewrites that file, so edit it only while the game is closed.
 
 Each stage is stored as one lap, timed by the game. The packets carry no car,
 no stage name, no tyre pressures or temperatures, no fuel and no weather: a
-stage is named by its length, and the tyre columns of a DiRT lap hold no
-measurement. Only one program can listen on port 20777: close SimHub or a
+stage and the car are recognized by the figures the game sends (a stage the
+list lacks is named by its length), and the tyre columns of a DiRT lap hold no
+measurement. The setup is yours to name, on the pit wall or by telling Claude;
+it stays on every run until you change it or the car. Give Claude a picture of
+each setup screen to save its values. A run whose gearing or suspension does
+not match the setup's earlier runs is flagged; dampers, bars, alignment, brakes
+and differential do not show in the telemetry. A driver in brackets
+after the car, `Lancia Fulvia HF (Ann)`, keeps their times apart, and stays
+when the car changes. Only one program can listen on port 20777: close SimHub or a
 motion rig's software that uses it while Telemetrist records. For the same
 reason only the Telemetrist instance that is recording reads the game live;
 `live_snapshot` in another chat's instance says so.

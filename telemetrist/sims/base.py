@@ -78,6 +78,13 @@ class Frame:
     # Camber per wheel while driving, in degrees, in WHEELS order. The
     # setup sets it standing still; what the tyre meets in a corner is this.
     camber_deg: tuple | None = None
+    # How many times the game has put the lap's clock back without a finish:
+    # a restart, seen even where the car hardly moves for it. Always 0 from a
+    # game whose restarts show in the position or the lap counter.
+    restarts: int = 0
+    # Suspension position, (front, rear) in mm, from a game that reports it
+    # but not the setup behind it.
+    suspension_mm: tuple | None = None
 
     def sample(self, t_ms: int) -> tuple:
         """This reading as a row of db.SAMPLE_COLUMNS, after lap_id."""

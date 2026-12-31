@@ -15,6 +15,21 @@ and the setup files may still change between minor versions.
   abandoned run unfinished. The game sends no car, stage name, tyre, fuel
   or weather data; a stage is named by its length. `recording --game dr2`
   records its packets.
+- The stream overlay has a layout for a rally stage: speed and gear, the
+  stage clock with last and best times, distance done, and the road drawn as
+  it is driven, over the stored run once there is one. On a stage driven
+  before it also shows the next corners as calls, worked out from that run.
+- DiRT Rally 2.0's stages and cars go by their names, recognized by a stage's
+  length and a car's rev limit, idle speed and gears.
+- In DiRT Rally 2.0 a setup's values, read off its screen, are saved with
+  `set_session_setup`'s `values`, and `compare_runs` lists what differs
+  between two. A run whose gearing or suspension does not match earlier runs
+  on its setup is flagged on the pit wall, by `wait_for_lap` and by
+  `scripts/watch_laps.py`.
+- `set_session_setup` takes the `car` in DiRT Rally 2.0, which reports
+  neither it nor the setup; the pit wall has a form for it too. Both stay on every run until
+  changed, last and best times are kept per car, and `compare_runs` finds a
+  setup's runs over every visit to the stage.
 - LapSeer's port reads back one saved setup, so the page can compare its
   answer with the driver's own setup: `GET /lapseer/v1/setup/<car>/<track>/<name>`
   returns the file's text, by the name exactly as the setup list gives it.

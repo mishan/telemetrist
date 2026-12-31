@@ -26,6 +26,12 @@ def calibration(sim: str, name: str, default):
     return getattr(GAMES.get(sim), "CALIBRATION", {}).get(name, default)
 
 
+def names_car(sim: str) -> bool:
+    """Whether game `sim` says what car is driven. Where it does not, the
+    driver names it, and the name stays until they change it (db.driving)."""
+    return getattr(GAMES.get(sim), "NAMES_CAR", True)
+
+
 # What each capability lets the driver have, for saying it is missing.
 CAPABILITY_TEXT = {
     "opponents": "opponents' positions and names",

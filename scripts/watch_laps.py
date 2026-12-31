@@ -17,7 +17,13 @@ stored:
     LAP id=265 session=41 n=6 time=1:33.651 wide=0 out=0 pit=0
 
 `wide` is the inferred track-limits verdict, `out` an out-lap, `pit` a lap
-with a pit visit in it. A question the driver types on the pit wall
+with a pit visit in it, and unfinished=1 ends the line of a lap left before
+the line, whose time is not a lap time. In DiRT Rally 2.0, a run whose gearing
+or suspension does not match its setup's name gets a line of its own:
+
+    SETUP id=9 does not match 'soft v2' (run 7): gearing (gear 1 longer by 4.0%)
+
+A question the driver types on the pit wall
 dashboard prints as one line too, its text and the place clicked as JSON:
 
     ASK id=3 {"text": "why so slow here?", "place": "lap 6 (id 265), T4, 1830 m into the lap"}
@@ -45,7 +51,8 @@ from telemetrist import config  # noqa: E402
 DB_PATH = config.data_dir() / "telemetry.db"
 
 QUERY = ("select id, session_id, lap_number, lap_time_ms, invalid, out_lap,"
-         " pitted from laps where session_id >= ? order by id")
+         " pitted, complete from laps where session_id >= ? order by id")
+NOTES = "select lap_id, note from setup_traces where note != ''"
 
 
 def fmt(ms):
@@ -55,10 +62,19 @@ def fmt(ms):
 
 
 def line(row):
-    lap_id, session_id, n, ms, invalid, out_lap, pitted = row
+    lap_id, session_id, n, ms, invalid, out_lap, pitted, complete = row
     return (f"LAP id={lap_id} session={session_id} n={n} time={fmt(ms)} "
             f"wide={int(bool(invalid))} out={int(bool(out_lap))} "
-            f"pit={int(bool(pitted))}")
+            f"pit={int(bool(pitted))}" + ("" if complete else " unfinished=1"))
+
+
+def notes(conn):
+    """Runs that do not match their setup's name; none in a database from
+    before they were checked."""
+    try:
+        return conn.execute(NOTES).fetchall()
+    except sqlite3.OperationalError:
+        return []
 
 
 def open_db(path):
@@ -108,6 +124,7 @@ def main(argv=None):
     since = args.session
     seen = None
     asked = None
+    noted = None
     try:
         while True:
             try:
@@ -116,6 +133,7 @@ def main(argv=None):
                     if since is None:
                         since = active_session(conn)
                     rows = conn.execute(QUERY, (since,)).fetchall()
+                    marks = notes(conn)
                 finally:
                     conn.close()
             except sqlite3.Error as e:
@@ -128,6 +146,12 @@ def main(argv=None):
                 if row[0] not in seen:
                     seen.add(row[0])
                     print(line(row), flush=True)
+            if noted is None:
+                noted = set() if args.replay else {m[0] for m in marks}
+            for lap_id, text in marks:
+                if lap_id not in noted:
+                    noted.add(lap_id)
+                    print(f"SETUP id={lap_id} {text}", flush=True)
             new = asks(args.port, asked or 0)
             if asked is not None or args.replay:
                 for a in new:

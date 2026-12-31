@@ -212,6 +212,23 @@ def test_a_restart_keeps_the_abandoned_run_unfinished():
             (driven, laps)
 
 
+def test_a_restart_that_hardly_moves_the_car_still_ends_the_run():
+    """Two seconds into a stage, and in free roam, whose clock stops at ten
+    seconds and which starts part way round: the clock going back says it."""
+    _, laps = _replay(_run(20.0, finish=False)[:30 + 120]
+                      + _run(20.0, start_t=50.0))
+    assert [(l["complete"], l["lap_time_ms"] if l["complete"] else None)
+            for l in laps] == [(0, None), (1, 20000)], laps
+
+    def roam(start_t):
+        return [_packet(time=start_t + i / 60, lap_time=min(i / 60, 2.0),
+                        speed=20.0, lap_distance=LENGTH * 0.7 + i / 3)
+                for i in range(240)]
+    end = [struct.pack(f"<{dr2.FLOATS}f", *[0.0] * dr2.FLOATS)] * 30
+    _, laps = _replay(roam(0.0) + roam(10.0) + end)
+    assert [l["complete"] for l in laps] == [0, 0], laps
+
+
 REAL = (Path(__file__).resolve().parent / "recordings"
         / "dr2_stage_7840.simrec")
 
@@ -275,7 +292,7 @@ def test_a_stage_driven_in_the_game_replays_to_the_time_it_showed():
     # One session per run; the second run ends in a restart 10% down the
     # stage, kept unfinished.
     assert [(s["sim"], s["track"]) for s in sessions] == \
-        [("dr2", "stage 7840 m")] * 2, sessions
+        [("dr2", "Kopina")] * 2, sessions
     assert abs(sessions[0]["track_length_m"] - 7840.18) < 0.01
     # The game's time, and nothing from the roll-out past the finish.
     assert [(l["session_id"], l["complete"]) for l in laps] \
@@ -386,7 +403,6 @@ def test_the_listener_takes_the_games_packets_off_the_port():
         listener.close()
 
 
-
 _NO_TYRES_PROBE = """
 import json
 from telemetrist import db, server
@@ -462,6 +478,374 @@ def test_no_tool_reports_the_zeros_stored_for_tyres_as_readings():
     assert "baseline" in metrics["lap_time_ms"], metrics
     for key in ("fl_core_temp", "fl_pressure_end"):
         assert metrics[key]["verdict"] == "not measured", metrics[key]
+
+
+def test_the_live_reading_takes_its_times_from_the_stored_stages():
+    """Each live reading opens a new Reader, which has seen no finish."""
+    from test_mcp_protocol import _server
+    from telemetrist import db
+    s = _server()
+    packet = _packet(lap_time=10.0, lap_distance=100.0, speed=20.0, gear=3.0)
+    raw = {"udp": packet, "count": (1).to_bytes(8, "little")}
+    track = dr2.describe(raw)["track"]
+    sid = db.create_session(s._conn, sim="dr2", car="", track=track,
+                            track_config="", tyre_compound="",
+                            air_temp=None, road_temp=None)
+    for n, ms in enumerate((371_500, 378_928), 1):
+        s._conn.execute(
+            "INSERT INTO laps (session_id, lap_number, lap_time_ms, complete,"
+            " completed_at)"
+            " VALUES (?, ?, ?, 1, ?)", (sid, n, ms, time.time()))
+    s._conn.commit()
+    was = s._open_sim
+    s._open_sim = lambda: dr2.Reader(dr2.Snapshot(raw))
+    try:
+        live = s._live(dash=True)
+    finally:
+        s._open_sim = was
+        s._conn.execute("DELETE FROM laps WHERE session_id = ?", (sid,))
+        s._conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+        s._conn.commit()
+    assert (live["last_lap"], live["best_lap"]) == ("6:18.928", "6:11.500")
+    assert live["gear"] == 3 and live["fuel_l"] is None
+    assert live["track_length_m"] and live["tyre_core_temps_c"] is None
+
+
+def _road(*legs, step=2.0):
+    """Samples along (length m, radius m or None, side) legs of road."""
+    x = z = heading = d = 0.0
+    out = []
+    for length, radius, side in legs:
+        for _ in range(round(length / step)):
+            out.append((d, x, z))
+            # Heading 0 looks along +z, where the car's right is -x.
+            x, z = x - math.sin(heading) * step, z + math.cos(heading) * step
+            heading += (step / radius * (1 if side == "R" else -1)
+                        if radius else 0)
+            d += step
+    return [{"norm_pos": a / d, "pos_x": b, "pos_z": c}
+            for a, b, c in out], d
+
+
+def test_calls_name_the_side_severity_and_place_of_each_bend():
+    from telemetrist import stage_calls
+    samples, length = _road((200, None, ""), (40, 60, "R"), (150, None, ""),
+                            (45, 14, "L"), (150, None, ""), (120, 100, "R"),
+                            (100, None, ""))
+    calls = stage_calls.calls(samples, length)
+    assert [(c["side"], c["grade"], c["hairpin"], c["long"])
+            for c in calls] == [("R", 4, False, False), ("L", 1, True, False),
+                                ("R", 5, False, True)], calls
+    for c, at in zip(calls, (200, 390, 585)):
+        assert abs(c["at_m"] - at) <= 15, (c, at)
+    assert stage_calls.calls(samples, None) == []
+    assert stage_calls.calls([], length) == []
+    # Free roam starts part way round, and its path is no stage's road.
+    roam = [{**s, "norm_pos": 0.7 + s["norm_pos"] * 0.3} for s in samples]
+    assert stage_calls.calls(roam, length) == []
+
+
+def test_calls_come_from_the_quickest_run_of_the_stage_in_any_session():
+    from telemetrist import bridge, db
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "real.db"
+        recording.replay_into(REAL, out, timeout=600)
+        conn = db.connect(out)
+        # The second visit stored no run of its own.
+        got = bridge._track_outline(conn, 2)
+        rows = db.get_samples(conn, got["lap_id"])
+        conn.close()
+    assert got["stage"] == "Kopina" and len(got["calls"]) > 30
+    # The driver turned in the way each tight call says.
+    agree = []
+    for c in got["calls"]:
+        turned = [r["steer"] for r in rows
+                  if c["at_m"] - 15 <= r["norm_pos"] * 7840.18
+                  <= (c["at_m"] + c["end_m"]) / 2]
+        agree.append((sum(turned) > 0) == (c["side"] == "R"))
+    assert sum(agree) >= 0.9 * len(agree), agree
+
+
+def test_a_garbage_clock_on_the_way_out_of_a_stage_is_not_a_run():
+    pages = _Ticks()
+    reader = dr2.Reader(pages)
+    for n, clock in enumerate((10.0, 10.1, 1.8e18), 1):
+        pages.t = n / 60
+        pages.r = {"udp": _packet(time=float(n), lap_time=clock, speed=20.0),
+                   "count": n.to_bytes(8, "little")}
+        f = reader.read()
+    assert (f.status, f.lap_time_ms) == ("off", 0), f
+
+
+def test_a_new_reader_does_not_take_an_old_packet_for_a_live_game():
+    listener = dr2.Listener(port=0)
+    try:
+        listener._latest = _packet(time=1.0, lap_time=10.0, speed=20.0)
+        listener._count, listener._at = 1, time.monotonic()
+        assert dr2.Reader(listener).read().status == "live"
+        listener._at -= dr2.OFF_AFTER_S + 1
+        assert dr2.Reader(listener).read().status == "off"
+    finally:
+        listener.close()
+
+
+def test_the_car_and_setup_named_once_stay_on_every_run():
+    """Over a new visit and a restart; another car starts a session."""
+    from telemetrist import db
+    with tempfile.TemporaryDirectory() as d:
+        rec, out = Path(d) / "stage.simrec", Path(d) / "out.db"
+        conn = db.connect(out)
+        db.set_driving(conn, "dr2", "Fiesta R5", "soft v1")
+
+        def go(packets):
+            writer = recording.Writer(rec, {
+                "sim": "dr2", "pages": {"udp": 0, "count": 8}})
+            for i, p in enumerate(packets):
+                writer.write(i / 60, {"udp": p,
+                                      "count": (i + 1).to_bytes(8, "little")})
+            writer.close()
+            recording.replay_into(rec, out)
+        go(_run(20.0))
+        go(_run(21.0))
+        # Changed after the first run of a visit, before its restart.
+        real, seen = db.store_lap, []
+
+        def store(conn_, *a, **kw):
+            lap = real(conn_, *a, **kw)
+            if not seen:
+                db.set_driving(conn_, "dr2", "Polo GTI")
+            seen.append(lap)
+            return lap
+        db.store_lap = store
+        try:
+            go(_run(20.0, finish=False)[:630] + _run(22.0, start_t=50.0))
+        finally:
+            db.store_lap = real
+        got = [tuple(r) for r in conn.execute(
+            "SELECT s.id, s.car, l.setup_name, l.complete FROM laps l"
+            " JOIN sessions s ON s.id = l.session_id ORDER BY l.id")]
+        conn.close()
+    assert got == [(1, "Fiesta R5", "soft v1", 1),
+                   (2, "Fiesta R5", "soft v1", 1),
+                   (3, "Fiesta R5", "soft v1", 0),
+                   (4, "Polo GTI", "", 1)], got
+
+
+def test_naming_the_car_changes_only_what_it_should():
+    from telemetrist import db
+    with tempfile.TemporaryDirectory() as d:
+        conn = db.connect(Path(d) / "x.db")
+
+        def visit(car="", laps=0, sim="dr2"):
+            sid = db.create_session(conn, sim=sim, car=car, track="stage 1 m",
+                                    track_config="", tyre_compound="",
+                                    air_temp=None, road_temp=None)
+            for n in range(laps):
+                db.store_lap(conn, sid, n + 1, 60_000, True, [])
+            return sid
+
+        def car(sid):
+            return db.get_session(conn, sid)["car"]
+        old, other, now = visit(laps=1), visit(sim="ac"), visit()
+        assert db.set_driving(conn, "dr2", "Fiesta R5", "v1") == {
+            "car": "Fiesta R5", "setup_name": "v1"}
+        # The visit with no run yet takes it; a stored run does not.
+        assert (car(old), car(now)) == ("", "Fiesta R5")
+        assert db.set_driving(conn, "dr2", setup_name="v2")["car"] == \
+            "Fiesta R5"
+        assert db.session_setup(conn, now) == "v2"
+        # Spelled as before; the same car keeps its setup, another does not.
+        assert db.set_driving(conn, "dr2", "fiesta r5") == {
+            "car": "Fiesta R5", "setup_name": "v2"}
+        # Only a session no one has named, in a game that names none.
+        assert db.name_past_car(conn, [old, other, now], "FIESTA R5") == [old]
+        assert car(old) == "Fiesta R5"
+        assert db.set_driving(conn, "dr2", "Polo GTI")["setup_name"] == ""
+        conn.close()
+
+
+def test_the_tools_name_the_car_and_compare_setups_over_visits():
+    from test_mcp_protocol import _server
+    from telemetrist import db
+    s = _server()
+    was, s.SIM = s.SIM, "dr2"
+    visits = []
+    try:
+        named = json.loads(s.set_session_setup("soft", car="Fiesta R5"))
+        assert named["ok"] and named["setup_name"] == "soft", named
+        kept = json.loads(s.set_session_setup("stiff"))
+        assert (kept["car"], kept["setup_name"]) == ("Fiesta R5", "stiff")
+        assert "error" in json.loads(s.set_session_setup("x", car="  "))
+        for setup in ("soft", "stiff"):
+            db.set_driving(s._conn, "dr2", "Fiesta R5", setup)
+            sid = db.create_session(
+                s._conn, sim="dr2", car="Fiesta R5", track="stage 640 m",
+                track_config="", tyre_compound="", air_temp=None,
+                road_temp=None)
+            db.set_session_setup(s._conn, sid, setup)
+            visits.append(sid)
+            db.store_lap(s._conn, sid, 1, 60_000, True, [])
+        out = json.loads(s.compare_runs(
+            baseline_setup="soft", candidate_setup="stiff",
+            session_id=visits[-1]))
+        text = json.dumps(out)
+        assert "is labeled" not in text, out
+        s.SIM = "ac"
+        assert "error" in json.loads(
+            s.set_session_setup("x", car="Fiesta R5"))
+    finally:
+        s.SIM = was
+        s._conn.execute("DELETE FROM driving")
+        for sid in visits:
+            s._conn.execute("DELETE FROM laps WHERE session_id = ?", (sid,))
+            s._conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+        s._conn.commit()
+
+
+def test_stages_and_cars_are_known_by_their_figures():
+    def of(**f):
+        return dr2.decode({"udp": _packet(**f)})
+    assert dr2._stage(of(track_length=6951.1597)) == "Rockton Plains"
+    assert dr2._stage(of(track_length=6952.0)) == "stage 6952 m"
+    # Two stages of one length: the start line tells which, then and later.
+    dr2._start_z.clear()
+    mid = dict(track_length=10805.225, lap_distance=5000.0, pos_z=9.0)
+    assert dr2._stage(of(**mid)) == "Hammerstein or Route de Turini"
+    assert dr2._stage(of(track_length=10805.225, pos_z=1276.0)) == \
+        "Route de Turini"
+    assert dr2._stage(of(**mid)) == "Route de Turini"
+    fulvia = dict(max_rpm=680.6785, idle_rpm=99.4838, gears=4.0)
+    assert dr2._car(of(**fulvia)) == "Lancia Fulvia HF"
+    assert dr2._car(of(**{**fulvia, "gears": 5.0})) == ""
+    assert dr2._car(of()) == ""
+    # A bracket after a car is its driver, so no car has one of its own.
+    assert not [c for c in dr2.CARS if "(" in c[0]]
+
+
+def test_a_recognized_car_keeps_the_driver_and_the_setup_that_is_its_own():
+    from telemetrist import db
+    with tempfile.TemporaryDirectory() as d:
+        conn = db.connect(Path(d) / "x.db")
+
+        def now(found):
+            return tuple(db.drive_recognized(conn, "dr2", found).values())
+        assert now("") == ("", "")
+        db.set_driving(conn, "dr2", setup_name="v1")
+        assert now("Fulvia HF") == ("Fulvia HF", "v1")
+        got = db.set_driving(conn, "dr2", "(Ann)")
+        assert tuple(got.values()) == ("Fulvia HF (Ann)", "v1")
+        assert now("Fulvia HF") == now("") == ("Fulvia HF (Ann)", "v1")
+        assert now("Fabia R5 or Polo GTI") == \
+            ("Fabia R5 or Polo GTI (Ann)", "")
+        db.set_driving(conn, "dr2", "polo gti (Ann)", "v2")
+        assert now("Fabia R5 or Polo GTI") == ("Polo GTI (Ann)", "v2")
+        conn.close()
+
+
+def _geared(ratios, drop=0.0, seconds=60.0, start_t=0.0):
+    """A stage driven through the gears, the fronts spinning a little, the
+    engine turning at `ratios` rpm per km/h of the front wheels."""
+    out = _run(seconds, start_t)
+    for i in range(30, 30 + int(seconds * 60)):
+        p = list(struct.unpack(f"<{dr2.FLOATS}f", out[i]))
+        gear = 1 + (i // 200) % len(ratios)
+        front = p[dr2.SPEED] * (1.05 + 0.04 * math.sin(i))
+        for at, v in zip(dr2.WHEEL_SPEED, (p[dr2.SPEED],) * 2 + (front,) * 2):
+            p[at] = v
+        for at, v in zip(dr2.SUSP_POS, (-19.0 - drop,) * 2 + (-20.8,) * 2):
+            p[at] = v + 3 * math.sin(i / 7)
+        p[dr2.THROTTLE], p[dr2.GEAR] = 1.0, gear
+        p[dr2.RPM] = ratios[gear - 1] * front * 3.6 / 10
+        out[i] = struct.pack(f"<{dr2.FLOATS}f", *p)
+    return out
+
+
+def test_a_run_that_does_not_match_its_setup_is_flagged():
+    from telemetrist import db, setup_traces
+    stock, longer = (103.0, 75.0, 54.0), (99.0, 75.0, 54.0)
+    with tempfile.TemporaryDirectory() as d:
+        rec, out = Path(d) / "stage.simrec", Path(d) / "out.db"
+        conn = db.connect(out)
+
+        def go(packets, setup):
+            db.set_driving(conn, "dr2", "Fiesta R5", setup)
+            writer = recording.Writer(rec, {
+                "sim": "dr2", "pages": {"udp": 0, "count": 8}})
+            for i, p in enumerate(packets):
+                writer.write(i / 60, {"udp": p,
+                                      "count": (i + 1).to_bytes(8, "little")})
+            writer.close()
+            recording.replay_into(rec, out)
+            lap = conn.execute("SELECT MAX(id) FROM laps").fetchone()[0]
+            return setup_traces.note(conn, lap)
+        assert go(_geared(stock), "v1") == ""
+        kept = json.loads(conn.execute(
+            "SELECT gearing FROM setup_traces").fetchone()[0])
+        assert all(abs(kept[str(g + 1)] / r - 1) < 0.001
+                   for g, r in enumerate(stock)), kept
+        assert go(_geared(stock, drop=0.5), "v1") == ""
+        assert setup_traces.standing_note(conn, "dr2") == ""
+        geared = go(_geared(longer), "v1")
+        assert geared == ("does not match 'v1' (run 1): gearing "
+                          "(gear 1 longer by 3.9%)"), geared
+        assert setup_traces.standing_note(conn, "dr2") == geared
+        lowered = go(_geared(stock, drop=6.0), "v1")
+        assert "rear ride height or springs (sits 6.0 mm off)" in lowered \
+            and "front" not in lowered and "gearing" not in lowered, lowered
+        # Naming the setup answers it, and a new name starts afresh.
+        db.set_driving(conn, "dr2", setup_name="v2")
+        assert setup_traces.standing_note(conn, "dr2") == ""
+        assert go(_geared(longer), "v2") == ""
+        # Another car's gearing is no mismatch.
+        db.set_driving(conn, "dr2", "Polo GTI")
+        conn.close()
+
+
+def test_a_setups_values_are_kept_and_compared():
+    from test_mcp_protocol import _server
+    s = _server()
+    was, s.SIM = s.SIM, "dr2"
+
+    def name(setup, **kw):
+        return json.loads(s.set_session_setup(setup, **kw))
+    try:
+        assert "error" in name("v1", values={"Front springs": 20.0})
+        name("v1", car="Fiesta R5 (Ann)", values={"Front springs": 20.0})
+        got = name("v1", values={"Brake bias": "60%"})
+        assert got["values"] == {"Front springs": 20.0, "Brake bias": "60%"}
+        # Another driver of the car has the same setup.
+        assert name("v1", car="Fiesta R5")["values"] == got["values"]
+        two = name("v2", values={"Front springs": 24.0, "Brake bias": "60%"})
+        assert two["changed_from"] == {
+            "setup": "v1", "values": {"Front springs": [20.0, 24.0]}}, two
+        assert "error" in name("v1", session_id=1, values={"a": 1})
+        s.SIM = "ac"
+        assert "error" in name("v1", values={"a": 1})
+    finally:
+        s.SIM = was
+        s._conn.execute("DELETE FROM driving")
+        s._conn.execute("DELETE FROM screen_setups")
+        s._conn.commit()
+
+
+def test_the_pit_wall_names_the_car():
+    from test_dashboard import _bridge, _post_json
+    from support import temp_db
+    from telemetrist import db
+    with temp_db() as path:
+        br = _bridge(path)
+        try:
+            code, body = _post_json(br.port, "/dash/driving", {
+                "car": " Fiesta R5 ", "setup_name": "soft"})
+            assert code == 200, body
+            assert _post_json(br.port, "/dash/driving", {"car": "x"},
+                              "text/plain")[0] == 403
+            conn = db.connect(path)
+            assert db.driving(conn) == {"car": "Fiesta R5",
+                                        "setup_name": "soft"}
+            conn.close()
+        finally:
+            br.stop()
 
 
 if __name__ == "__main__":

@@ -1436,9 +1436,21 @@
    "openWorldHint": false,
    "readOnlyHint": false
   },
-  "description": "Name the setup now on the car (shared memory cannot tell). Call it\nwhenever the driver loads a different setup, including after a pit stop.\n\nApplies to laps from now on only; stored laps, unlabeled ones included,\nare untouched (label_laps does those). With the in-game app running, the\nname binds to the measured values of the first lap after this call\n(`setup_fp`), and later laps on other values do not get it.\n`unlabelled_laps_on_the_setup_measured_now`: earlier laps on the current\nvalues, to offer to label_laps. `measured_setup_now: null`: the app is\nnot reporting; the name is unchecked.",
+  "description": "Name the setup on the car, at every change, pit stops too:\n\nfor laps from now on (stored: label_laps). With the in-game app,\nthe name binds to the values measured on the next lap (`setup_fp`).\n`unlabelled_laps_on_the_setup_measured_now`: offer to label_laps.\n`measured_setup_now: null`: unchecked.\n\nDiRT Rally 2.0 only: `car` (with session_id, that session's) and\n`values`, {setting: value} as on screen.",
   "inputSchema": {
    "properties": {
+    "car": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Car"
+    },
     "session_id": {
      "anyOf": [
       {
@@ -1454,6 +1466,19 @@
     "setup_name": {
      "title": "Setup Name",
      "type": "string"
+    },
+    "values": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Values"
     }
    },
    "required": [

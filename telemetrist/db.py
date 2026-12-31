@@ -17,10 +17,10 @@ import time
 from pathlib import Path
 
 from . import analysis
-from .sims import calibration
+from .sims import calibration, names_car
 
 # Bump when the schema changes and add a matching step in _migrate().
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 27
 
 # How many wheels have to be off the valid surface before a lap counts as
 # having exceeded track limits. Four is the count AC itself treats as
@@ -463,6 +463,36 @@ CREATE TABLE IF NOT EXISTS driver_message (
     text TEXT                       -- NULL once dismissed
 );
 
+-- The car and setup the driver says they are in, for a game that names
+-- neither. It outlives the session: every visit to a rally stage is a new
+-- one, and each starts from this.
+CREATE TABLE IF NOT EXISTS driving (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    car TEXT NOT NULL DEFAULT '',
+    setup_name TEXT NOT NULL DEFAULT ''
+);
+
+-- What each run in such a game shows of its setup (setup_traces.py): rpm per
+-- km/h by gear as JSON, the suspension's median position, and in words how
+-- it differs from earlier runs on the setup it is named for.
+CREATE TABLE IF NOT EXISTS setup_traces (
+    lap_id INTEGER PRIMARY KEY REFERENCES laps(id),
+    gearing TEXT NOT NULL DEFAULT '{}',
+    susp_front_mm REAL,
+    susp_rear_mm REAL,
+    note TEXT NOT NULL DEFAULT ''
+);
+
+-- A setup's values as the driver read them off the game's screen, JSON of
+-- {setting: value}, for a game whose setup files cannot be read.
+CREATE TABLE IF NOT EXISTS screen_setups (
+    car TEXT NOT NULL COLLATE NOCASE,
+    setup_name TEXT NOT NULL COLLATE NOCASE,
+    values_json TEXT NOT NULL,
+    saved_at REAL NOT NULL,
+    PRIMARY KEY (car, setup_name)
+);
+
 -- Which process is allowed to record, and whether recording is wanted at
 -- all. One row, forever.
 --
@@ -797,7 +827,8 @@ def _migrate(conn) -> list[str]:
                        "arrives with the next setup report")
 
     # v25 added tyre_ideals, a new table only -- CREATE TABLE IF NOT EXISTS
-    # covers it, so there is no ALTER step.
+    # covers it, so there is no ALTER step. v26 the same, for driving, and v27
+    # for setup_traces and screen_setups.
 
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
@@ -1875,6 +1906,128 @@ def set_session_setup(conn, session_id: int, setup_name: str) -> bool:
         (setup_name, session_id))
     conn.commit()
     return cur.rowcount > 0
+
+
+def driving(conn) -> dict:
+    """The car and setup the driver last named, "" where they have not."""
+    r = conn.execute("SELECT car, setup_name FROM driving").fetchone()
+    return dict(r) if r else {"car": "", "setup_name": ""}
+
+
+def _known_car(conn, car: str) -> str:
+    """`car` as an earlier session spells it, so "fiesta r5" and "Fiesta R5"
+    stay one car."""
+    r = conn.execute("SELECT car FROM sessions WHERE car = ? COLLATE NOCASE"
+                     " ORDER BY id DESC LIMIT 1", (car,)).fetchone()
+    return r[0] if r else car
+
+
+def car_and_driver(car: str) -> tuple[str, str]:
+    """"Fiesta R5 (Lily)" as its two parts; either can be ""."""
+    m = re.match(r"(.*?)\s*(?:\(([^()]*)\))?$", car.strip())
+    return m[1], (m[2] or "").strip()
+
+
+def screen_setup(conn, car: str, setup_name: str) -> dict:
+    """The values saved for a setup of this car, whoever drives it."""
+    r = conn.execute("SELECT values_json FROM screen_setups WHERE car = ? AND"
+                     " setup_name = ?", (car_and_driver(car)[0], setup_name)
+                     ).fetchone()
+    return json.loads(r[0]) if r else {}
+
+
+def save_screen_setup(conn, car: str, setup_name: str, values: dict) -> dict:
+    """Add `values` to those saved for the setup, a screen page at a time;
+    a setting given again is replaced. Returns them all."""
+    merged = {**screen_setup(conn, car, setup_name), **values}
+    with conn:
+        conn.execute("INSERT OR REPLACE INTO screen_setups VALUES (?, ?, ?, ?)",
+                     (car_and_driver(car)[0], setup_name,
+                      json.dumps(merged), time.time()))
+    return merged
+
+
+def screen_setup_changed(conn, car: str, was: str, now: str) -> dict | None:
+    """{setting: [was, now]} between two saved setups; None unless both
+    have values."""
+    a, b = screen_setup(conn, car, was), screen_setup(conn, car, now)
+    if not a or not b:
+        return None
+    return {k: [a.get(k), b.get(k)] for k in {**a, **b}
+            if a.get(k) != b.get(k)}
+
+
+def drive_recognized(conn, sim: str, found: str) -> dict:
+    """What is driven from now on, given the car the game's figures point to
+    ("A or B" where two share them, "" for none): it wins over the name last
+    given, as the driver may have changed cars since, and keeps the driver
+    named in brackets after it."""
+    was = driving(conn)
+    car, driver = car_and_driver(was["car"])
+    if not found:
+        return was
+    one = next((c for c in found.split(" or ")
+                if c.lower() == car.lower()), found)
+    now = f"{one} ({driver})" if driver else one
+    if now == was["car"]:
+        return was
+    # A setup named before any car is this car's.
+    return set_driving(conn, sim, now, None if car else was["setup_name"])
+
+
+def set_driving(conn, sim: str, car: str | None = None,
+                setup_name: str | None = None) -> dict:
+    """Name the car and setup driven from now on in game `sim`; None keeps
+    what was named. A different car without a setup clears the setup, which
+    was the other car's. A driver in brackets after the car keeps their times
+    apart; the brackets alone change the driver and keep the car.
+
+    Stored laps keep what they have. A visit with no lap stored yet takes
+    the car at once; one that has laps ends at its next run, and the
+    collector starts a session for the new car.
+    """
+    was = driving(conn)
+    old = car_and_driver(was["car"])[0]
+    if car is None:
+        car = was["car"]
+    elif old and not car_and_driver(car)[0]:
+        car = f"{old} {car.strip()}"
+    car = _known_car(conn, car)
+    if setup_name is None:
+        same = car_and_driver(car)[0].lower() == old.lower()
+        setup_name = was["setup_name"] if same else ""
+    with conn:
+        conn.execute(
+            "INSERT INTO driving (id, car, setup_name) VALUES (1, ?, ?)"
+            " ON CONFLICT (id) DO UPDATE SET car = excluded.car,"
+            " setup_name = excluded.setup_name", (car, setup_name))
+        open_ = conn.execute(
+            "SELECT id, car, EXISTS (SELECT 1 FROM laps WHERE session_id ="
+            " sessions.id) AS driven FROM sessions WHERE sim = ?"
+            " ORDER BY id DESC LIMIT 1", (sim,)).fetchone()
+        if open_ and not open_["driven"]:
+            conn.execute("UPDATE sessions SET car = ? WHERE id = ?",
+                         (car, open_["id"]))
+        if open_ and (not open_["driven"] or open_["car"] == car):
+            conn.execute("UPDATE sessions SET setup_name = ?, setup_fp = ''"
+                         " WHERE id = ?", (setup_name, open_["id"]))
+    return driving(conn)
+
+
+def name_past_car(conn, session_ids: list[int], car: str) -> list[int]:
+    """Give stored sessions the car they were driven in, where the game named
+    none and nobody has yet. Returns the ids that took it."""
+    car = _known_car(conn, car)
+    took = []
+    with conn:
+        for sid in session_ids:
+            r = conn.execute("SELECT sim FROM sessions WHERE id = ?"
+                             " AND car = ''", (sid,)).fetchone()
+            if r and not names_car(r["sim"]):
+                conn.execute("UPDATE sessions SET car = ? WHERE id = ?",
+                             (car, sid))
+                took.append(sid)
+    return took
 
 
 # SQLite's default SQLITE_MAX_VARIABLE_NUMBER is 999 on the builds Python

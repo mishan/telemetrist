@@ -115,7 +115,18 @@ against every saved file for this car and track. Needs the in-game app to
 have seen the setup screen. Reports several candidates when files are
 identical, and the car's setup legality. Pass `session_id` explicitly.
 
-**`set_session_setup(setup_name, session_id)`** -- forward only. Laps from
+**`set_session_setup(setup_name, session_id, car, values)`** -- in DiRT Rally 2.0,
+the car is recognized and wins over the name given, except where two share
+their figures ("A or B": pass the right one as `car`) or the list lacks it.
+The setup stays on every run, across stages and restarts, until it or the car
+changes. `car="(Ann)"` names the driver alone, whose times are then kept
+apart. `values` holds what the setup screen shows, {setting: value}, one page
+at a time; read them off the driver's pictures and ask about any that is not
+legible. `setup_mismatch` on a run means its gearing or suspension differs from
+the first run on that name: ask what was changed, do not rename it yourself. `car` with a `session_id` names a stored
+session's car, once; ask the driver which.
+
+Forward only. Laps from
 now carry the name; nothing already stored changes, including unlabeled
 laps. Call it when the driver says they loaded something, after every pit
 stop that changed anything, on every new session id, and for on-wheel

@@ -54,8 +54,10 @@ except ImportError:  # mcp SDK 1.x
 from . import analysis, config, db, line_map, retention  # noqa: E402
 from . import circuit, places, setups, supervisor, suspension  # noqa: E402
 from . import guide, lapseer, lapseer_web, pressures, sims, turns, update  # noqa: E402
+from . import setup_traces  # noqa: E402
 from .collector import Collector  # noqa: E402
 from .sims.base import WHEELS  # noqa: E402
+from .text import untrusted  # noqa: E402
 
 AC_DOCS_DIR = Path(os.environ.get(
     "AC_DOCS_DIR", Path.home() / "Documents" / "Assetto Corsa"))
@@ -823,6 +825,12 @@ def _live(dash: bool = False) -> dict:
         # The game sends no tyre data; the zeros in its place are not
         # readings.
         payload["tyre_pressures_psi"] = payload["tyre_core_temps_c"] = None
+    if not sims.names_car(sim.name):
+        with _conn_lock:
+            payload.update(db.driving(_conn), named_by_driver=True)
+            note = setup_traces.standing_note(_conn, sim.name)
+            if note:
+                payload["setup_note"] = note
     finished = payload.get("finished", False)
     if finished:
         payload["lap_time"] = None
@@ -830,7 +838,14 @@ def _live(dash: bool = False) -> dict:
     if dash:
         x, _, z = f.world_pos or (None, None, None)
         payload.update(lap_time_ms=0 if finished else f.lap_time_ms,
-                       car_x=x, car_z=z)
+                       car_x=x, car_z=z, gear=f.gear,
+                       track_length_m=s.track_length_m)
+    if not getattr(sims.GAMES.get(sim.name), "TIMES", True):
+        try:
+            with _conn_lock:
+                payload.update(_stored_times(payload))
+        except Exception:  # noqa: BLE001 - not worth failing the snapshot over
+            pass
     try:
         with _conn_lock:
             fuel = _fuel_to_finish(payload)
@@ -865,6 +880,22 @@ def _same_session(session: dict | None, snap: dict) -> bool:
     """Whether the stored session is the one the game is in now."""
     return bool(session) and all(session.get(k) == snap.get(k) for k in (
         "sim", "car", "track", "track_config"))
+
+
+def _stored_times(snap: dict) -> dict:
+    """Last and best stored times here in this car, over every session: each
+    visit to a stage is a session of its own."""
+    if not snap["track"]:
+        return {}
+    laps = [r[0] for r in _conn.execute(
+        f"SELECT lap_time_ms FROM laps WHERE session_id IN (SELECT id FROM"
+        f" sessions WHERE sim = ? AND car = ? AND track = ?)"
+        f" AND {db.USABLE_LAP_SQL} ORDER BY id",
+        (snap["sim"], snap["car"], snap["track"]))]
+    if not laps:
+        return {}
+    return {k: f"{ms // 60000}:{ms % 60000 / 1000:06.3f}"
+            for k, ms in (("last_lap", laps[-1]), ("best_lap", min(laps)))}
 
 
 def _delta_to_best(snap: dict, pos: float, lap_ms: int) -> float | None:
@@ -1866,17 +1897,61 @@ def forget_display_value(field: str, car: str | None = None,
 
 
 @_tool("Tag the session's setup", writes=True)
-def set_session_setup(setup_name: str, session_id: int | None = None) -> str:
-    """Name the setup now on the car (shared memory cannot tell). Call it
-    whenever the driver loads a different setup, including after a pit stop.
+def set_session_setup(setup_name: str, session_id: int | None = None,
+                      car: str | None = None,
+                      values: dict | None = None) -> str:
+    """Name the setup on the car, at every change, pit stops too:
 
-    Applies to laps from now on only; stored laps, unlabeled ones included,
-    are untouched (label_laps does those). With the in-game app running, the
-    name binds to the measured values of the first lap after this call
-    (`setup_fp`), and later laps on other values do not get it.
-    `unlabelled_laps_on_the_setup_measured_now`: earlier laps on the current
-    values, to offer to label_laps. `measured_setup_now: null`: the app is
-    not reporting; the name is unchecked."""
+    for laps from now on (stored: label_laps). With the in-game app,
+    the name binds to the values measured on the next lap (`setup_fp`).
+    `unlabelled_laps_on_the_setup_measured_now`: offer to label_laps.
+    `measured_setup_now: null`: unchecked.
+
+    DiRT Rally 2.0 only: `car` (with session_id, that session's) and
+    `values`, {setting: value} as on screen."""
+    if values and (session_id is not None or sims.names_car(SIM)):
+        return _j({"error": "values are for the setup now on the car, in a "
+                            "game whose setups cannot be read"})
+    if car is not None:
+        car = untrusted(car, 60)
+        if not car:
+            return _j({"error": "car is empty"})
+        if session_id is not None:
+            if not db.name_past_car(_conn, [session_id], car):
+                return _j({"error": f"session {session_id} does not exist or "
+                                    f"already has a car"})
+        elif sims.names_car(SIM):
+            return _j({"error": f"{sims.GAMES[SIM].TITLE} says which car it "
+                                f"is; leave car out"})
+    if session_id is None and not sims.names_car(SIM):
+        was = db.driving(_conn)
+        now = db.set_driving(_conn, SIM, car, untrusted(setup_name, 60))
+        out = {"ok": True, **now,
+               "applies_to": "every run stored from now on, on any stage, "
+                             "until changed"}
+        if values:
+            if not now["car"] or not now["setup_name"]:
+                return _j({"error": "values need the car and a setup name"})
+            db.save_screen_setup(
+                _conn, now["car"], now["setup_name"],
+                {untrusted(k, 60): untrusted(v, 60) if isinstance(v, str)
+                 else v for k, v in values.items()})
+        out["values"] = db.screen_setup(_conn, now["car"], now["setup_name"])
+        same_car = (db.car_and_driver(was["car"])[0].lower()
+                    == db.car_and_driver(now["car"])[0].lower())
+        if same_car and was["setup_name"] != now["setup_name"]:
+            changed = db.screen_setup_changed(
+                _conn, now["car"], was["setup_name"], now["setup_name"])
+            if changed is not None:
+                out["changed_from"] = {"setup": was["setup_name"],
+                                       "values": changed}
+        unnamed = [r[0] for r in _conn.execute(
+            "SELECT DISTINCT s.id FROM sessions s JOIN laps l ON"
+            " l.session_id = s.id WHERE s.sim = ? AND s.car = ''"
+            " ORDER BY s.id DESC LIMIT 20", (SIM,))]
+        if unnamed:
+            out["sessions_with_no_car"] = unnamed
+        return _j(out)
     sid = _active_session(session_id)
     if sid is None:
         return _j({"error": "no active session; pass session_id explicitly"})
@@ -2267,7 +2342,11 @@ def _next_lap(after: int | None) -> tuple[int, dict | None]:
                 "SELECT COALESCE(MAX(id), 0) m FROM laps").fetchone()["m"]
         r = _conn.execute("SELECT id FROM laps WHERE id > ? ORDER BY id"
                           " LIMIT 1", (after,)).fetchone()
-        return after, (_lap_card(r["id"]) if r else None)
+        if not r:
+            return after, None
+        note = setup_traces.note(_conn, r["id"])
+        return after, {**_lap_card(r["id"]),
+                       **({"setup_mismatch": note} if note else {})}
 
 
 # Under the 60 s many clients allow a call before giving up on it.
@@ -3112,6 +3191,14 @@ def compare_runs(baseline_laps: str | int | list[int] | None = None,
         if sid is None:
             raise ValueError("no active session; pass session_id")
         session_laps = db.list_laps(_conn, sid, limit=None)
+        here = db.get_session(_conn, sid)
+        if here and not sims.names_car(here["sim"]):
+            # Each visit to a stage is a session, so its runs on a setup
+            # are spread over all of them.
+            session_laps = [l for (other,) in _conn.execute(
+                "SELECT id FROM sessions WHERE sim = ? AND car = ?"
+                " AND track = ?", (here["sim"], here["car"], here["track"]))
+                for l in db.list_laps(_conn, other, limit=None)]
         ids = sorted(l["id"] for l in session_laps
                      if l.get("setup_name") == setup)
         if not ids:
@@ -3327,6 +3414,12 @@ def compare_runs(baseline_laps: str | int | list[int] | None = None,
                                 [l for l, _ in cand_loaded]))
     if by_setup:
         out["laps_by_setup"] = by_setup
+        if len(by_setup) == 2:
+            changed = db.screen_setup_changed(
+                _conn, base_laps[0].get("car") or "",
+                baseline_setup, candidate_setup)
+            if changed is not None:
+                out["setup_values_changed"] = changed
     if deprecated_note:
         out["deprecated"] = deprecated_note
     spreads = out.pop("_spreads", {})
