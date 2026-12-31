@@ -112,7 +112,7 @@ def record(conn, lap_id: int, samples: list[tuple], travel: list) -> str:
             continue
         found = differences(was, now)
         if found:
-            note = (f"does not match "
+            note = ("does not match "
                     + (f"'{lap['setup_name']}'" if named else "the run before")
                     + f" (run {r['lap_id']}): " + "; ".join(found))
         break
